@@ -707,6 +707,35 @@ it.effect("a run asked for a result stores what its agent submits once it fits t
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("a first message sent with Collaboration on starts a run that collaborates", () => {
+  const harness = makeHarness({ runSetup: () => Effect.never });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const input = launchInput({
+      command: "command:collaboration:launch",
+      thread: "thread:collaboration",
+      message: "Pair on it",
+      workspace: { type: "worktree", baseRef: "main" },
+    });
+    const launched = yield* launches.launch({
+      ...input,
+      initialMessage: { ...input.initialMessage!, collaboration: true },
+    });
+    const projection = yield* threads.getThreadProjection(launched.threadId);
+    assert.deepEqual(
+      projection.runs.map((run) => run.collaboration),
+      [true],
+    );
+    assert.deepEqual(
+      projection.turnItems.flatMap((item) =>
+        item.type === "user_message" ? [item.collaboration] : [],
+      ),
+      [true],
+    );
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("provisions independent launches concurrently instead of behind a global semaphore", () =>
   Effect.gen(function* () {
     const setupCount = yield* Ref.make(0);
@@ -1200,6 +1229,29 @@ it.effect("records the checkout's branch on a root launch that names none", () =
     const threads = yield* ThreadManagement.ThreadManagementService;
     const { thread } = yield* threads.getThreadProjection(launched.threadId);
     assert.equal(thread.branch, "fix/checkout-total");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("keeps a launch's read-only tool access on the thread, and on no other thread", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const readOnly = yield* launches.launch({
+      ...launchInput({ command: "command:launch:read-only", thread: "thread:launch:read-only" }),
+      toolAccess: "read-only",
+    });
+    const ordinary = yield* launches.launch(
+      launchInput({ command: "command:launch:ordinary", thread: "thread:launch:ordinary" }),
+    );
+    assert.equal(
+      (yield* threads.getThreadProjection(readOnly.threadId)).thread.toolAccess,
+      "read-only",
+    );
+    assert.notProperty(
+      (yield* threads.getThreadProjection(ordinary.threadId)).thread,
+      "toolAccess",
+    );
   }).pipe(Effect.provide(harness.layer));
 });
 

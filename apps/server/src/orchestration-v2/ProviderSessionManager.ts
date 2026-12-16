@@ -751,11 +751,16 @@ export const layerWithOptions = (
               threadId,
               Effect.gen(function* () {
                 // Live providers build MCP clients once; reuse credentials across workspace handoffs.
-                const {
-                  browser: browserToolsAvailable,
-                  device: deviceToolsAvailable,
-                  tools,
-                } = yield* agentAccessSettings(threadId);
+                const access = yield* agentAccessSettings(threadId);
+                // A read-only thread gets no browser, no device and none of the user's servers.
+                // An unreadable thread counts as read-only: withholding is the safe direction.
+                const readOnly = yield* projectionStore.getThread(threadId).pipe(
+                  Effect.map((thread) => thread.toolAccess === "read-only"),
+                  Effect.orElseSucceed(() => true),
+                );
+                const browserToolsAvailable = !readOnly && access.browser;
+                const deviceToolsAvailable = !readOnly && access.device;
+                const tools = readOnly ? EMPTY_MCP_PROVIDER_SESSION_TOOLS : access.tools;
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
                 >(["orchestration", "worktree", "pull-requests", "issues"]);
@@ -798,7 +803,8 @@ export const layerWithOptions = (
                     (Option.isNone(backgroundWait) ||
                       resolved.capabilities.has("background-wait") === backgroundWait.value) &&
                     // A credential issued while the lineage read failed is replaced once it works.
-                    (resolved.thread.subagent === true) === subagent
+                    (resolved.thread.subagent === true) === subagent &&
+                    (resolved.thread.readOnly === true) === readOnly
                   ) {
                     // The credential stays; the user's tools are re-read on
                     // every prepare so a reopened process picks up an edit. Routing reads the
@@ -844,6 +850,7 @@ export const layerWithOptions = (
                   browserToolsAvailable,
                   capabilities,
                   subagent,
+                  readOnly,
                 });
                 yield* mcpSessions.set({
                   ...credential.config,

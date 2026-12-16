@@ -109,6 +109,32 @@ it.effect("always grants pull-requests and gates browser and device access indep
   }),
 );
 
+it.effect("marks a read-only thread's credential on its scope and on the session config", () =>
+  Effect.gen(function* () {
+    const registry = yield* makeRegistry(() => 1_000);
+    const issue = (threadId: string, readOnly?: boolean) =>
+      registry.issue({
+        threadId: ThreadId.make(threadId),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        capabilities: new Set(),
+        ...(readOnly === undefined ? {} : { readOnly }),
+      });
+    const scopeOf = (issued: Effect.Success<ReturnType<typeof issue>>) =>
+      registry.resolve(issued.config.authorizationHeader.replace(/^Bearer\s+/, ""));
+
+    const readOnly = yield* issue("thread-read-only", true);
+    expect(readOnly.config.readOnly).toBe(true);
+    expect((yield* scopeOf(readOnly))?.thread.readOnly).toBe(true);
+
+    for (const ordinary of [yield* issue("thread-plain"), yield* issue("thread-false", false)]) {
+      expect(ordinary.config).not.toHaveProperty("readOnly");
+      const scope = yield* scopeOf(ordinary);
+      expect(scope?.thread.threadId).toBeDefined();
+      expect(scope?.thread).not.toHaveProperty("readOnly");
+    }
+  }),
+);
+
 // regression: #3114 use bound host for MCP endpoint
 it.effect("builds MCP endpoints from the bound server host", () =>
   Effect.gen(function* () {

@@ -36,6 +36,7 @@ function makeThread(input: {
   readonly now: DateTime.Utc;
   readonly worktreePath: string | null;
   readonly runtimeMode?: RuntimeMode;
+  readonly toolAccess?: "read-only";
 }): OrchestrationV2AppThread {
   const threadId = ThreadId.make("thread:runtime-policy");
   return {
@@ -64,6 +65,7 @@ function makeThread(input: {
     settledAt: null,
     lastVisitedAt: null,
     deletedAt: null,
+    ...(input.toolAccess === undefined ? {} : { toolAccess: input.toolAccess }),
   };
 }
 
@@ -73,8 +75,17 @@ const supportedRuntimeModesByInstance = new Map<ProviderInstanceId, ReadonlyArra
   [grokInstanceId, ["approval-required", "auto", "full-access"]],
   [antigravityInstanceId, ["approval-required", "auto-accept-edits", "full-access"]],
 ]);
+// An instance's id is the user's name for it; only its driver says which provider it runs.
+const claudeInstanceId = ProviderInstanceId.make("claude-work");
+const codexWorkInstanceId = ProviderInstanceId.make("codex-work");
+const removedInstanceId = ProviderInstanceId.make("removed");
+const driverKindByInstance = new Map<ProviderInstanceId, string>([
+  [claudeInstanceId, "claudeAgent"],
+  [codexWorkInstanceId, "codex"],
+]);
 const providerInstanceFor = (instanceId: ProviderInstanceId) =>
   ({
+    driverKind: driverKindByInstance.get(instanceId) ?? instanceId,
     snapshot: {
       getSnapshot: Effect.succeed({
         supportedRuntimeModes: supportedRuntimeModesByInstance.get(instanceId),
@@ -105,7 +116,10 @@ const layerWithPolicy = (
     Layer.provide(layerWorkspaceFolders),
     Layer.provide(
       Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-        getInstance: (instanceId) => Effect.succeed(providerInstanceFor(instanceId)),
+        getInstance: (instanceId) =>
+          Effect.succeed(
+            instanceId === removedInstanceId ? undefined : providerInstanceFor(instanceId),
+          ),
         listInstances: Effect.succeed([]),
         listUnavailable: Effect.succeed([]),
         streamChanges: Stream.empty,
@@ -183,6 +197,40 @@ it.layer(layerTest)("RuntimePolicyV2", (it) => {
       assert.equal(yield* modeFor(grokInstanceId, "auto"), "auto");
       assert.equal(yield* modeFor(grokInstanceId, "full-access"), "full-access");
       assert.equal(yield* modeFor(providerInstanceId, "auto-accept-edits"), "auto-accept-edits");
+    }),
+  );
+
+  it.effect("holds a read-only thread to a read-only sandbox, on Claude and Codex only", () =>
+    Effect.gen(function* () {
+      const policy = yield* RuntimePolicy.RuntimePolicyV2;
+      const now = yield* DateTime.now;
+      const resolve = (instanceId: ProviderInstanceId, toolAccess?: "read-only") =>
+        policy.resolve({
+          thread: makeThread({
+            now,
+            worktreePath: "/work",
+            ...(toolAccess === undefined ? {} : { toolAccess }),
+          }),
+          modelSelection: { instanceId, model: "test-model" },
+        });
+
+      for (const instanceId of [providerInstanceId, codexWorkInstanceId, claudeInstanceId]) {
+        const resolved = yield* resolve(instanceId, "read-only");
+        assert.deepEqual(
+          [resolved.runtimeMode, resolved.sandboxPolicy, resolved.toolAccess],
+          ["full-access", { type: "readOnly" }, "read-only"],
+          instanceId,
+        );
+      }
+      for (const instanceId of [grokInstanceId, removedInstanceId]) {
+        const refused = yield* resolve(instanceId, "read-only").pipe(Effect.flip);
+        assert.equal(refused._tag, "RuntimePolicyReadOnlyProviderError", instanceId);
+        assert.match(refused.message, /read-only and runs on Claude or Codex only/);
+      }
+      for (const instanceId of [providerInstanceId, grokInstanceId, removedInstanceId]) {
+        const ordinary = yield* resolve(instanceId);
+        assert.deepEqual([ordinary.sandboxPolicy, ordinary.toolAccess], [undefined, undefined]);
+      }
     }),
   );
 });

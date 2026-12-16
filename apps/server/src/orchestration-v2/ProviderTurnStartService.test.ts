@@ -2317,6 +2317,62 @@ effectIt.effect.each([
 );
 
 effectIt.effect.each([
+  { name: "a message", text: "pair on this", collaborates: true },
+  {
+    name: "a message that owes a result",
+    text: "pair on this",
+    outputSchema: { type: "object" },
+    collaborates: true,
+  },
+  // The session it resumes already holds the section, and the resume keeps its own prompt.
+  {
+    name: "an empty resume that carries context",
+    text: "",
+    manualContinuation: true,
+    contextRun: "current",
+    collaborates: false,
+  },
+] as const)(
+  "adds the Collaboration section after everything else a message carries: $name",
+  ({ name: _name, text, collaborates, ...row }) =>
+    Effect.gen(function* () {
+      const sent = Effect.fn(function* (collaboration: boolean) {
+        const harness = makeLocalCommandHarness({
+          text,
+          manualContinuation: "manualContinuation" in row,
+          sideChat: { contextRun: "contextRun" in row ? row.contextRun : "delivered" },
+        });
+        const initial = harness.projection();
+        harness.setProjection({
+          ...initial,
+          runs: initial.runs.map((run) => ({
+            ...run,
+            ...("outputSchema" in row ? { outputSchema: row.outputSchema } : {}),
+            ...(collaboration ? { collaboration: true } : {}),
+          })),
+        });
+        yield* harness.start;
+        return {
+          texts: harness.startTurn.mock.calls.map(([turn]) => turn.message.text),
+          saved: harness.projection().messages.map((message) => message.text),
+        };
+      });
+      const plain = yield* sent(false);
+      const flagged = yield* sent(true);
+
+      // The saved message keeps the user's words either way.
+      expect(flagged.saved).toEqual(plain.saved);
+      expect(plain.texts).toHaveLength(1);
+      expect(flagged.texts).toHaveLength(1);
+      if (collaborates) {
+        expect(flagged.texts[0]?.startsWith(`${plain.texts[0]}\n\n## Collaboration\n`)).toBe(true);
+      } else {
+        expect(flagged.texts).toEqual(plain.texts);
+      }
+    }),
+);
+
+effectIt.effect.each([
   {
     nativeForkFrom: "idle",
     canForkWhileSourceRunning: false,

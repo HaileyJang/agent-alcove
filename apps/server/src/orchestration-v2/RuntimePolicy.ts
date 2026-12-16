@@ -54,9 +54,26 @@ export class RuntimePolicyAboveCeilingError extends Schema.TaggedError<RuntimePo
 
 export const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingError);
 
+/** The providers whose adapters give a read-only thread no tool that writes. */
+export const READ_ONLY_THREAD_DRIVERS: ReadonlySet<string> = new Set(["claudeAgent", "codex"]);
+
+/**
+ * A turn of a read-only thread would run on a provider that is not known to hold it to read-only.
+ * Checked on every turn, so a later model switch cannot move the thread there.
+ */
+export class RuntimePolicyReadOnlyProviderError extends Schema.TaggedError<RuntimePolicyReadOnlyProviderError>()(
+  "RuntimePolicyReadOnlyProviderError",
+  { threadId: ThreadId, providerInstanceId: ProviderInstanceId },
+) {
+  override get message(): string {
+    return "This thread is read-only and runs on Claude or Codex only. Switch it back to a Claude or Codex model.";
+  }
+}
+
 export const RuntimePolicyV2Error = Schema.Union([
   RuntimePolicyResolveError,
   RuntimePolicyAboveCeilingError,
+  RuntimePolicyReadOnlyProviderError,
 ]);
 export type RuntimePolicyV2Error = typeof RuntimePolicyV2Error.Type;
 
@@ -148,6 +165,16 @@ export const layerFromProjectStore: Layer.Layer<
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
         const instance = yield* providerInstances.getInstance(input.modelSelection.instanceId);
+        const readOnly = input.thread.toolAccess === "read-only";
+        if (
+          readOnly &&
+          (instance === undefined || !READ_ONLY_THREAD_DRIVERS.has(instance.driverKind))
+        ) {
+          return yield* new RuntimePolicyReadOnlyProviderError({
+            threadId: input.thread.id,
+            providerInstanceId: input.modelSelection.instanceId,
+          });
+        }
         const supportedRuntimeModes =
           instance === undefined
             ? undefined
@@ -196,6 +223,10 @@ export const layerFromProjectStore: Layer.Layer<
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
           ...(workspace === undefined || workspace.folders.length === 0 ? {} : { workspace }),
+          // Both adapters that may run such a thread turn this into no shell, no edits.
+          ...(readOnly
+            ? { sandboxPolicy: { type: "readOnly" }, toolAccess: "read-only" as const }
+            : {}),
         });
       }),
     });

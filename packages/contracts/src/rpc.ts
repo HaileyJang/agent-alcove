@@ -245,6 +245,31 @@ import {
   ThreadIssueKey,
 } from "./issue.ts";
 import {
+  CatchUpGetRunInput,
+  CatchUpResult,
+  CatchUpRun,
+  CatchUpStartError,
+  CatchUpStartInput,
+  CatchUpStartResult,
+} from "./catchUp.ts";
+import {
+  MyWorkGetInput,
+  MyWorkGetReviewInput,
+  MyWorkResult,
+  MyWorkReview,
+  MyWorkStartReviewError,
+  MyWorkStartReviewInput,
+  MyWorkStartReviewResult,
+} from "./myWork.ts";
+import {
+  ReviewFactoryView,
+  ReviewFactoryQuery,
+  ReviewFactoryCommand,
+  ReviewFactoryAck,
+  ReviewFactoryReveal,
+  ReviewFactoryDetail,
+} from "./reviewFactory.ts";
+import {
   GuestShareCreateError,
   GuestShareCreateInput,
   GuestShareCreateResult,
@@ -742,6 +767,17 @@ export const WS_METHODS = {
   pullRequestsRequestReviewers: "pullRequests.requestReviewers",
   pullRequestsLabelCandidates: "pullRequests.labelCandidates",
   pullRequestsSetLabels: "pullRequests.setLabels",
+
+  // My work: the host account's review requests and assigned Jira work
+  reviewFactoryView: "reviewFactory.view",
+  reviewFactoryCommand: "reviewFactory.command",
+  reviewFactoryReveal: "reviewFactory.reveal",
+  myWorkGet: "myWork.get",
+  myWorkStartReview: "myWork.startReview",
+  myWorkGetReview: "myWork.getReview",
+  catchUpGet: "catchUp.get",
+  catchUpStart: "catchUp.start",
+  catchUpGetRun: "catchUp.getRun",
 
   // Issue tracking methods
   issuesList: "issues.list",
@@ -1577,6 +1613,60 @@ const IssueRpcError = Schema.Union([
   IssueOperationError,
   EnvironmentAuthorizationError,
 ]);
+
+const WsReviewFactoryViewRpc = Rpc.make(WS_METHODS.reviewFactoryView, {
+  payload: ReviewFactoryQuery,
+  success: ReviewFactoryView,
+  error: EnvironmentAuthorizationError,
+});
+const WsReviewFactoryCommandRpc = Rpc.make(WS_METHODS.reviewFactoryCommand, {
+  payload: ReviewFactoryCommand,
+  success: ReviewFactoryAck,
+  error: EnvironmentAuthorizationError,
+});
+const WsReviewFactoryRevealRpc = Rpc.make(WS_METHODS.reviewFactoryReveal, {
+  payload: ReviewFactoryReveal,
+  success: ReviewFactoryDetail,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsMyWorkGetRpc = Rpc.make(WS_METHODS.myWorkGet, {
+  payload: MyWorkGetInput,
+  success: MyWorkResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsMyWorkStartReviewRpc = Rpc.make(WS_METHODS.myWorkStartReview, {
+  payload: MyWorkStartReviewInput,
+  success: MyWorkStartReviewResult,
+  error: Schema.Union([MyWorkStartReviewError, EnvironmentAuthorizationError]),
+});
+
+/** Null when the thread is gone or is not a review thread with its first message sent. */
+const WsMyWorkGetReviewRpc = Rpc.make(WS_METHODS.myWorkGetReview, {
+  payload: MyWorkGetReviewInput,
+  success: Schema.NullOr(MyWorkReview),
+  error: EnvironmentAuthorizationError,
+});
+
+const WsCatchUpGetRpc = Rpc.make(WS_METHODS.catchUpGet, {
+  payload: Schema.Struct({}),
+  success: CatchUpResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsCatchUpStartRpc = Rpc.make(WS_METHODS.catchUpStart, {
+  payload: CatchUpStartInput,
+  success: CatchUpStartResult,
+  error: Schema.Union([CatchUpStartError, EnvironmentAuthorizationError]),
+});
+
+/** Null when the thread is gone or is not a catch-up. */
+const WsCatchUpGetRunRpc = Rpc.make(WS_METHODS.catchUpGetRun, {
+  payload: CatchUpGetRunInput,
+  success: Schema.NullOr(CatchUpRun),
+  error: EnvironmentAuthorizationError,
+});
 
 const WsIssuesListRpc = Rpc.make(WS_METHODS.issuesList, {
   payload: IssueListInput,
@@ -2696,6 +2786,15 @@ export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthori
 ) {}
 
 export const WsRpcGroup = RpcGroup.make(
+  WsReviewFactoryViewRpc,
+  WsReviewFactoryCommandRpc,
+  WsReviewFactoryRevealRpc,
+  WsMyWorkGetRpc,
+  WsMyWorkStartReviewRpc,
+  WsMyWorkGetReviewRpc,
+  WsCatchUpGetRpc,
+  WsCatchUpStartRpc,
+  WsCatchUpGetRunRpc,
   WsIssuesListRpc,
   WsIssuesDetailRpc,
   WsIssuesCommentsRpc,

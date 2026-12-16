@@ -56,7 +56,11 @@ export function resolveDefaultModelSettingsPresentation(
   };
 }
 
-function providerNote(entry: ProviderInstanceEntry | undefined, resolve: MessageResolver): string {
+/** Why a saved model's provider cannot run here. */
+export function providerNote(
+  entry: ProviderInstanceEntry | undefined,
+  resolve: MessageResolver = m,
+): string {
   if (!entry) return resolve(msg("This provider is not available on this environment."));
   if (!entry.enabled) return resolve(msg`${{ provider: entry.displayName }} is turned off.`);
   return resolve(msg`${{ provider: entry.displayName }} is unavailable.`);

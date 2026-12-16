@@ -56,7 +56,7 @@ const SHORT_SUMMARY = {
     )}`,
 };
 
-/** Fills the free space in the sidebar footer's utility row, so it never moves or covers the list. */
+/** Leave room for the undo icon when the footer wraps. */
 export function SidebarThreadUndoNotice() {
   const notice = useThreadUndoNotice((state) => state.notice);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -72,7 +72,7 @@ export function SidebarThreadUndoNotice() {
 
   return (
     <SidebarMenuItem
-      className="@container flex min-w-0 flex-1"
+      className="@container flex min-w-6 flex-1"
       aria-hidden={!summary}
       inert={!summary}
     >

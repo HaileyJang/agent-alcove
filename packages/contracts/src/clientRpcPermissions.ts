@@ -19,6 +19,11 @@ import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
+  [WS_METHODS.reviewFactoryReveal]: AuthOrchestrationReadScope,
+  [WS_METHODS.reviewFactoryCommand]: AuthOrchestrationOperateScope,
+  // Starting a review starts a thread, as launchThread does.
+  [WS_METHODS.myWorkStartReview]: AuthOrchestrationOperateScope,
+  [WS_METHODS.catchUpStart]: AuthOrchestrationOperateScope,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.providerMcpSignInStart]: AuthProvidersManageScope,

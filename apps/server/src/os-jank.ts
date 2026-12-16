@@ -1,3 +1,4 @@
+import { checkForkHome, FORK_HOME_DIRECTORY_NAME } from "@t3tools/shared/forkHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   buildEnvironmentCaptureCommand,
@@ -299,10 +300,17 @@ export const expandHomePath = Effect.fn(function* (input: string) {
   return input;
 });
 
+/**
+ * Every command resolves its data directory here, so this is where one that belongs to T3 Code is
+ * refused: the check dies before anything can be read from or written to it.
+ */
 export const resolveBaseDir = Effect.fn(function* (raw: string | undefined) {
   const { join, resolve } = yield* Path.Path;
-  if (!raw || raw.trim().length === 0) {
-    return join(yield* HostProcess.HomeDirectory, ".t3");
-  }
-  return resolve(yield* expandHomePath(raw.trim()));
+  const homeDirectory = yield* HostProcess.HomeDirectory;
+  const baseDir =
+    !raw || raw.trim().length === 0
+      ? join(homeDirectory, FORK_HOME_DIRECTORY_NAME)
+      : resolve(yield* expandHomePath(raw.trim()));
+  yield* Effect.sync(() => checkForkHome({ homeDirectory, baseDir }));
+  return baseDir;
 });

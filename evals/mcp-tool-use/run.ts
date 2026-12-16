@@ -20,6 +20,7 @@ import {
   OrchestratorMcpTaskRole,
   PreviewAutomationError,
   PreviewAutomationUnavailableError,
+  ProviderDriverKind,
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -53,6 +54,7 @@ import { THEME_GUIDE } from "@t3tools/shared/themeCss";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import { collaborationInstructions } from "../../apps/server/src/orchestration-v2/collaboration.ts";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import { withInlineContext } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
@@ -378,6 +380,8 @@ export const McpToolUseCase = Schema.Struct({
         Schema.Struct({
           role: Schema.Literals(["user", "assistant"]),
           text: Schema.optional(Schema.String),
+          /** A user turn sent with Collaboration on: T3's section follows `text`, as at turn start. */
+          collaboration: Schema.optional(Schema.Boolean),
           toolCalls: Schema.optional(Schema.Array(PriorToolCall)),
         }),
       ),
@@ -1209,6 +1213,27 @@ const loadTools = (tools: Array<ApiTool>, id: string, found: ReadonlyArray<ApiTo
   return { type: "tool_result", tool_use_id: id, content };
 };
 
+// The partners Settings names in a fake thread, from the models `orchestrator_capabilities` lists.
+const COLLABORATION_SETTINGS = {
+  collaborationCodexModelSelection: {
+    instanceId: ProviderInstanceId.make("codex"),
+    model: "gpt-6.1-sol",
+    options: [{ id: "reasoningEffort", value: "medium" }],
+  },
+  collaborationClaudeModelSelection: {
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    model: "claude-opus-5-5",
+  },
+};
+
+/** A message sent with Collaboration on, as T3 hands it to the lead on this harness. */
+const withCollaboration = (base: Base, userText: string) =>
+  `${userText}\n\n${collaborationInstructions({
+    leadDriver: ProviderDriverKind.make(base.codex ? "codex" : "claudeAgent"),
+    leadRuntimeMode: "full-access",
+    settings: COLLABORATION_SETTINGS,
+  })}`;
+
 /** Messages for a case: reminders, context, prior turns with real tool blocks, then the prompt. */
 export const buildMessages = (sample: Sample) => {
   const { testCase, base, tools } = sample;
@@ -1279,7 +1304,9 @@ export const buildMessages = (sample: Sample) => {
       const failed = sample.priorErrors.has(prior) || FAILED_OUTPUT.test(valueText(replayed));
       push("user", failed ? { ...answer, is_error: true } : answer);
     }
-    if (turn.text) push(turn.role, text(turn.text));
+    if (turn.text) {
+      push(turn.role, text(turn.collaboration ? withCollaboration(base, turn.text) : turn.text));
+    }
   }
   const userText =
     testCase.promptContext === undefined

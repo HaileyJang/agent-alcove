@@ -112,6 +112,10 @@ it("preserves actionable T3 errors wrapped by turn startup", () => {
       operation: "runtime",
       detail: "Codex 0.144.3 does not work with this T3 Code release.",
     }),
+    new ProviderAdapter.ProviderReadOnlyThreadRefusedError({
+      driver: ProviderDriverKind.make("codex"),
+      detail: "Codex still has other tool servers loaded for this thread (github).",
+    }),
   ]) {
     const cause = new ProviderAdapter.ProviderAdapterTurnStartError({
       driver: ProviderDriverKind.make("codex"),

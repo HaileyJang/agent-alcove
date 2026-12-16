@@ -211,31 +211,47 @@ describe("thread workflows", () => {
     ).toEqual([["queued", blocked]]);
   });
 
-  it("marks queued runs that must start their own turn", () => {
-    const state = deriveThreadQueueWorkflowState({
-      thread: { id: "thread", activeProviderThreadId: null },
-      turnItems: [],
-      runs: [
-        { id: "plain", status: "queued", userMessageId: "a", ordinal: 1 },
-        { id: "fresh", status: "queued", userMessageId: "b", ordinal: 2, freshContext: true },
-        { id: "result", status: "queued", userMessageId: "c", ordinal: 3, outputSchema: {} },
-      ],
-      messages: [
-        { id: "a", text: "A" },
-        { id: "b", text: "B" },
-        { id: "c", text: "C" },
-      ],
-      providerThreads: [],
-      providerTurns: [],
-      providerSessions: [],
-    } as never);
+  it.each([false, true])(
+    "marks queued runs that must start their own turn while the active turn collaborates: %s",
+    (collaborates) => {
+      const state = deriveThreadQueueWorkflowState({
+        thread: { id: "thread", activeProviderThreadId: null },
+        turnItems: [],
+        runs: [
+          {
+            id: "active",
+            status: "running",
+            userMessageId: "z",
+            ordinal: 0,
+            ...(collaborates ? { collaboration: true } : {}),
+          },
+          { id: "plain", status: "queued", userMessageId: "a", ordinal: 1 },
+          { id: "fresh", status: "queued", userMessageId: "b", ordinal: 2, freshContext: true },
+          { id: "result", status: "queued", userMessageId: "c", ordinal: 3, outputSchema: {} },
+          { id: "pair", status: "queued", userMessageId: "d", ordinal: 4, collaboration: true },
+        ],
+        messages: [
+          { id: "z", text: "Z" },
+          { id: "a", text: "A" },
+          { id: "b", text: "B" },
+          { id: "c", text: "C" },
+          { id: "d", text: "D" },
+        ],
+        providerThreads: [],
+        providerTurns: [],
+        providerSessions: [],
+      } as never);
 
-    expect(state.queuedRuns.map(({ run, startsOwnTurn }) => [run.id, startsOwnTurn])).toEqual([
-      ["plain", false],
-      ["fresh", true],
-      ["result", true],
-    ]);
-  });
+      expect(state.activeRun?.id).toBe("active");
+      expect(state.queuedRuns.map(({ run, startsOwnTurn }) => [run.id, startsOwnTurn])).toEqual([
+        ["plain", false],
+        ["fresh", true],
+        ["result", true],
+        // A Collaboration message may only join a turn that already collaborates.
+        ["pair", !collaborates],
+      ]);
+    },
+  );
 
   it.each(["completed"])(
     "allows sending a held message after a %s turn without a live session",

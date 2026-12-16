@@ -1,6 +1,7 @@
 import type { ModelSelection, ProviderInstanceId, RuntimeMode } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import { T, useGT, useMessages } from "gt-react";
+import { HandshakeIcon } from "lucide-react";
 import { type ComponentProps, memo, use, useId, useRef, useState } from "react";
 
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
@@ -13,6 +14,7 @@ import { resolveModelPickerSelectedModel } from "./ModelPickerContent";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 import { resolveRuntimeModeOption } from "./runtimeModeConfig";
 import { useComposerMenuState } from "./useComposerMenuState";
+import { cn } from "~/lib/utils";
 import {
   RuntimeModeLimitsTargetContext,
   useProviderRuntimeModeLimits,
@@ -94,6 +96,69 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
   );
 
   return accessDisplay === "hidden" ? null : permissionsChip;
+});
+
+/**
+ * Turns Collaboration on for the turns this composer starts. It stays focusable while
+ * unavailable so the reason can be read; a press can then only turn it off.
+ */
+export const ComposerCollaborationToggle = memo(function ComposerCollaborationToggle(props: {
+  on: boolean;
+  /** Why Collaboration cannot run here; null when it can. */
+  unavailableReason: string | null;
+  size?: "sm" | "xs";
+  /** The collapsed row keeps its controls icon-only. */
+  display?: "label" | "icon";
+  onChange: (on: boolean) => void;
+}) {
+  const gt = useGT();
+  const size = props.size ?? "sm";
+  const reasonId = useId();
+  const unavailable = props.unavailableReason !== null;
+  const locked = unavailable && !props.on;
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <ComposerControl
+            size={size}
+            className={cn(
+              "aria-disabled:scale-100! aria-disabled:cursor-default",
+              unavailable && "opacity-64",
+            )}
+            aria-label={gt`Collaboration`}
+            aria-pressed={props.on}
+            aria-disabled={locked || undefined}
+            aria-describedby={unavailable ? reasonId : undefined}
+            onClick={() => {
+              if (!locked) props.onChange(!props.on);
+            }}
+          />
+        }
+      >
+        <ComposerControlIcon
+          icon={HandshakeIcon}
+          size={size}
+          {...(props.on ? { className: "text-current" } : {})}
+        />
+        <span
+          data-composer-control-label
+          className={props.display === "icon" ? "sr-only" : undefined}
+        >
+          {gt`Collaboration`}
+        </span>
+        {unavailable ? (
+          <span id={reasonId} className="sr-only">
+            {props.unavailableReason}
+          </span>
+        ) : null}
+      </TooltipTrigger>
+      <TooltipPopup side="top">
+        {props.unavailableReason ??
+          gt`Claude and Codex work out the answer together. Applies to the next turn your message starts.`}
+      </TooltipPopup>
+    </Tooltip>
+  );
 });
 
 /**

@@ -7,6 +7,7 @@ import {
 import wordsWasm from "@pierre/words/wasm";
 import { decodeHTML, decodeHTMLAttribute } from "entities";
 import { find, html as htmlSchema, svg as svgSchema } from "property-information";
+import { isCatchUpLinkAllowed } from "@t3tools/contracts";
 import { resolveCodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
 import { resolveCodexFileCitationLink } from "@t3tools/shared/codexFileCitations";
 import type { ReferenceAutolink } from "@t3tools/client-runtime/source-control-clients";
@@ -36,6 +37,14 @@ export interface MarkdownExtensions {
   readonly leadingWhitespace?: boolean;
   /** A saved file's Markdown, which must not load URLs or act: links, images and HTML are text. */
   readonly inert?: boolean;
+  /**
+   * With `inert`: a link to `#cite-<id>` stays a link, to `urls[id]`, when that address is `https`
+   * on one of `origins`. Whoever wrote the Markdown picks an id, never an address.
+   */
+  readonly citations?: {
+    readonly urls: Readonly<Record<string, string>>;
+    readonly origins: ReadonlyArray<string>;
+  };
   /**
    * The whole message flattened to one line of text and math, or `fallback` when empty.
    * `html: "text"` shows raw HTML as its source instead of dropping it.
@@ -1287,15 +1296,45 @@ function flattenPreview(tree: Root, preview: NonNullable<MarkdownExtensions["pre
   };
 }
 
-/** Links become their text, images their alt text, inline code plain text, Mermaid plain code. */
-function makeInert(node: Root | Element) {
+type Citations = NonNullable<MarkdownExtensions["citations"]>;
+
+const CITATION_HREF = "#cite-";
+
+function citedUrl(href: unknown, citations: Citations | undefined): string | null {
+  if (citations === undefined || typeof href !== "string" || !href.startsWith(CITATION_HREF)) {
+    return null;
+  }
+  const id = href.slice(CITATION_HREF.length);
+  // An own key only: `constructor` and its like are on every object.
+  const url = Object.hasOwn(citations.urls, id) ? citations.urls[id] : undefined;
+  if (url === undefined || !isCatchUpLinkAllowed(url, citations.origins)) return null;
+  // As the check read it, so the link cannot go anywhere the check did not see.
+  return new URL(url).href;
+}
+
+/**
+ * Links become their text, images their alt text, inline code plain text, Mermaid plain code.
+ * A link that cites an address of `citations` stays a link to it.
+ */
+function makeInert(node: Root | Element, citations: Citations | undefined) {
   const children = node.children as ElementContent[];
   for (let index = 0; index < children.length; index++) {
     const child = children[index]!;
     if (child.type !== "element") continue;
     if (child.tagName === "a") {
-      children.splice(index, 1, ...child.children);
-      index--;
+      const url = citedUrl(child.properties.href, citations);
+      if (url === null) {
+        children.splice(index, 1, ...child.children);
+        index--;
+        continue;
+      }
+      child.properties = {
+        href: url,
+        target: "_blank",
+        rel: ["noopener", "noreferrer"],
+        dataCitation: "",
+      };
+      makeInert(child, undefined);
       continue;
     }
     if (child.tagName === "img") {
@@ -1312,7 +1351,7 @@ function makeInert(node: Root | Element) {
     ) {
       child.properties.className = ["language-text"];
     }
-    makeInert(child);
+    makeInert(child, citations);
   }
 }
 
@@ -1431,7 +1470,7 @@ export function wordsHast(text: string, options: WordsHastOptions): Root {
   }
   if (walk.math.size > 0) restoreMath(hast, walk.math);
   if (extensions.footnotes) applyFootnoteMode(hast, extensions.footnotes);
-  if (extensions.inert) makeInert(hast);
+  if (extensions.inert) makeInert(hast, extensions.citations);
   if (extensions.preview) return flattenPreview(hast, extensions.preview);
   addHeadingIds(hast);
   addTextDirection(hast as never);

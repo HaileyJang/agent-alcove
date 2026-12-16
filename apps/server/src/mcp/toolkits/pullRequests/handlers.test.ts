@@ -57,6 +57,7 @@ const testCrypto = SecureRandom.make((size) => new Uint8Array(size).fill(7));
 
 const invocation = (
   capabilities: ReadonlyArray<McpInvocationContext.McpCapability>,
+  readOnly = false,
 ): McpInvocationContext.McpInvocationScope => ({
   environmentId: EnvironmentId.make("environment-1"),
   requestNamespace: "provider-session-1",
@@ -64,6 +65,7 @@ const invocation = (
     threadId: THREAD_ID,
     providerSessionId: "provider-session-1",
     providerInstanceId: ProviderInstanceId.make("codex"),
+    ...(readOnly ? { readOnly: true } : {}),
   },
   client: undefined,
   capabilities: new Set(capabilities),
@@ -162,6 +164,8 @@ interface HarnessOptions {
   readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   readonly git?: Partial<GitManager.GitManager["Service"]>;
   readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
+  /** The calling thread was created read-only. */
+  readonly readOnlyThread?: boolean;
 }
 
 const NO_GUIDE: PullRequestReviewGuideResult = { guide: null, run: null, currentHeadSha: "head-1" };
@@ -258,7 +262,10 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       Effect.map(
         (chunk) => chunk.at(-1)!.result as Tool.Success<(typeof PullRequestsToolkit.tools)[Name]>,
       ),
-      Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities)),
+      Effect.provideService(
+        McpInvocationContext.McpInvocationContext,
+        invocation(capabilities, options.readOnlyThread === true),
+      ),
       Effect.provide(layerDependencies),
     );
   return { commands, guideRequests, call };
@@ -1694,6 +1701,31 @@ describe("source control tools", () => {
       yield* harness.call("pull_request_review", { verdict: "comment", body: "A question." });
       expect(reviews).toHaveLength(2);
       expect(reviews[1]).not.toHaveProperty("expectedHeadSha");
+    }),
+  );
+
+  it.effect("refuses to review or merge from a read-only thread before the forge is asked", () =>
+    Effect.gen(function* () {
+      const reached: Array<string> = [];
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        readOnlyThread: true,
+        pullRequests: {
+          submitReview: () => Effect.sync(() => void reached.push("review")),
+          runAction: () => Effect.sync(() => void reached.push("merge")),
+        },
+      });
+      const review = yield* harness
+        .call("pull_request_review", { verdict: "approve", expectedHeadSha: "abc1234def5678" })
+        .pipe(Effect.flip);
+      const merge = yield* harness
+        .call("pull_request_merge", { expectedHeadSha: "abc1234def5678" })
+        .pipe(Effect.flip);
+      expect([review, merge]).toMatchObject([
+        { code: "capability_denied" },
+        { code: "capability_denied" },
+      ]);
+      expect(reached).toEqual([]);
     }),
   );
 

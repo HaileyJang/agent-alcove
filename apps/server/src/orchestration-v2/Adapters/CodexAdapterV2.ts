@@ -27,6 +27,7 @@ import {
   buildCodexInitializeParams,
   codexAppServerEnvironment,
   codexDefaultReasoningEffortOverride,
+  probeCodexMcpServerRefused,
   resolveCodexAppServerArgs,
 } from "../../provider/CodexProvider.ts";
 import {
@@ -747,6 +748,14 @@ function codexPlanStepStatus(
   }
 }
 
+// Codex asks only to step outside its sandbox, and a read-only thread never does: the request is
+// declined for the user, who is not asked.
+const declinesApprovals = (runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy) =>
+  runtimePolicy.toolAccess === "read-only";
+const READ_ONLY_REVIEW_DECISION = {
+  denied: { rejection: "This thread is read-only." },
+} satisfies CodexSchema.ExecCommandApprovalResponse__ReviewDecision;
+
 function approvalDecisionToLegacyReviewDecision(
   decision: ProviderApprovalDecision,
 ): CodexSchema.ExecCommandApprovalResponse__ReviewDecision {
@@ -966,10 +975,15 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly configuredReasoningSummary?: CodexSchema.V2TurnStartParams__ReasoningSummary;
   }) {
     const runtimeModeDefaults = codexRuntimeModeTurnDefaults(input.runtimePolicy.runtimeMode);
+    // Codex reads files through its shell, and `untrusted` asks before every command. In a
+    // read-only thread the sandbox already stops writes and the network, so commands run inside
+    // it unasked; one that needs more than the sandbox still waits for the user.
     const approvalPolicy =
-      input.runtimePolicy.approvalPolicy === undefined
-        ? runtimeModeDefaults.approvalPolicy
-        : yield* decodeTurnApprovalPolicy(input.runtimePolicy.approvalPolicy);
+      input.runtimePolicy.approvalPolicy !== undefined
+        ? yield* decodeTurnApprovalPolicy(input.runtimePolicy.approvalPolicy)
+        : input.runtimePolicy.toolAccess === "read-only"
+          ? "on-request"
+          : runtimeModeDefaults.approvalPolicy;
     const baseSandboxPolicy =
       input.runtimePolicy.sandboxPolicy === undefined
         ? runtimeModeDefaults.sandboxPolicy
@@ -1725,6 +1739,13 @@ export interface CodexAppServerClientFactoryShape {
     ProviderAdapter.ProviderAdapterOpenSessionError,
     Scope.Scope
   >;
+  /** Whether this Codex refuses an MCP server of this name and URL; absent means it never does. */
+  readonly mcpServerRefused?: (input: {
+    readonly settings: CodexSettings;
+    readonly environment: NodeJS.ProcessEnv;
+    readonly name: string;
+    readonly url: string;
+  }) => Effect.Effect<boolean>;
 }
 
 export class CodexAppServerClientFactory extends Context.Service<
@@ -1769,9 +1790,81 @@ function codexStdioMcpServerNames(mcpServers: unknown): ReadonlyArray<string> {
     .map(([name]) => name);
 }
 
+/** What a Codex config would load besides T3's servers: its own MCP servers and its plugins. */
+interface CodexToolIsolation {
+  readonly servers: ReadonlyArray<string>;
+  readonly plugins: ReadonlyArray<string>;
+}
+
+// Connector apps and the browser tools are features, not servers or plugins a config lists.
+const CODEX_ISOLATED_FEATURES = ["apps", "browser_use", "in_app_browser"] as const;
+
+/** Names a config override can address; Codex splits override keys on every dot. */
+export function codexOverridableKeys(value: unknown): ReadonlyArray<string> {
+  return value === null || typeof value !== "object"
+    ? []
+    : Object.keys(value).filter((key) => !key.includes("."));
+}
+
+/** Reads the server and plugin names out of a raw `config/read` answer. */
+export function codexToolIsolationFromConfig(response: unknown): CodexToolIsolation {
+  const config =
+    response !== null && typeof response === "object" ? Reflect.get(response, "config") : undefined;
+  const section = (name: string) =>
+    config !== null && typeof config === "object"
+      ? codexOverridableKeys(Reflect.get(config, name))
+      : [];
+  return { servers: section("mcp_servers"), plugins: section("plugins") };
+}
+
+/**
+ * Switches off everything Codex would load besides T3's servers. A server that only a plugin
+ * defines is not in `config.mcp_servers`; naming it here would make Codex reject the config.
+ */
+export function codexIsolationConfig(isolation: CodexToolIsolation): Record<string, false> {
+  return Object.fromEntries([
+    ...isolation.servers
+      .filter((name) => !CODEX_T3_MCP_SERVERS.has(name))
+      .map((name) => [`mcp_servers.${name}.enabled`, false] as const),
+    ...isolation.plugins.map((id) => [`plugins.${id}.enabled`, false] as const),
+    ...CODEX_ISOLATED_FEATURES.map((feature) => [`features.${feature}`, false] as const),
+  ]);
+}
+
+/** The names of the servers in a raw `mcpServerStatus/list` page that are not switched off. */
+export function codexLoadedMcpServers(page: unknown): {
+  readonly loaded: ReadonlyArray<string>;
+  readonly nextCursor: string | undefined;
+} {
+  const data = page !== null && typeof page === "object" ? Reflect.get(page, "data") : undefined;
+  const cursor =
+    page !== null && typeof page === "object" ? Reflect.get(page, "nextCursor") : undefined;
+  // An answer that cannot be read counts as one unknown loaded server.
+  const loaded = !Array.isArray(data)
+    ? ["unknown"]
+    : data.flatMap((server: unknown) => {
+        const name =
+          server !== null && typeof server === "object" ? Reflect.get(server, "name") : undefined;
+        const status =
+          server !== null && typeof server === "object"
+            ? Reflect.get(server, "runtimeStatus")
+            : undefined;
+        if (typeof name !== "string") return ["unknown"];
+        return status === "disabled" ? [] : [name];
+      });
+  return { loaded, nextCursor: typeof cursor === "string" && cursor !== "" ? cursor : undefined };
+}
+
+/** A thread's T3 MCP session, with what this Codex needs to know to honor it. */
+type CodexThreadMcpSession = McpProviderSession.McpProviderSessionConfig & {
+  readonly directToolsRefused: boolean;
+  /** Set for a read-only thread: all of it is switched off for that thread. */
+  readonly isolation?: CodexToolIsolation;
+};
+
 function codexThreadRuntimeParams(input: {
   readonly threadId: ThreadId | null;
-  readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
+  readonly mcpSession: CodexThreadMcpSession | undefined;
   readonly stdioMcpServers?: ReadonlyArray<string>;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
@@ -1818,21 +1911,36 @@ function codexThreadRuntimeParams(input: {
             // Override only T3's servers so launch-argument MCP servers survive;
             // the user's servers go in the same way, one key each.
             ...codexUserMcpServers(tools.servers),
-            [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
-              ...t3Server,
-              disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
-            },
             // Code Mode runs a blocking wait or delegate wait as a nested call, and the model
             // keeps polling it. A second, direct-only registration makes it a plain tool call.
-            [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
-              ...t3Server,
-              http_headers: {
-                ...t3Server.http_headers,
-                [McpProviderSession.MCP_DIRECT_TOOLS_HEADER]: "1",
-              },
-              enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
-              omit_tools_from: ["code_mode", "deferred"],
-            },
+            // Where Codex refuses that registration, the main one keeps both tools instead.
+            ...(mcpSession?.directToolsRefused
+              ? { [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: t3Server }
+              : {
+                  [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
+                    ...t3Server,
+                    disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
+                  },
+                  [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
+                    ...t3Server,
+                    http_headers: {
+                      ...t3Server.http_headers,
+                      [McpProviderSession.MCP_DIRECT_TOOLS_HEADER]: "1",
+                    },
+                    enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
+                    omit_tools_from: ["code_mode", "deferred"],
+                  },
+                }),
+          }),
+      // A read-only thread loads nothing of Codex's own: those servers, plugins and connector
+      // apps act outside the sandbox. The turn start then checks that none is left.
+      ...(mcpSession?.isolation === undefined
+        ? {}
+        : {
+            ...codexIsolationConfig(mcpSession.isolation),
+            // It reads text other people wrote, and the server's own environment can hold
+            // credentials: its commands get the core variables (HOME, PATH and the like) only.
+            "shell_environment_policy.inherit": "core",
           }),
       // Thread config is Codex's session-flags layer, which its skill rules
       // read alongside the user's config.toml; a later name rule wins.
@@ -2109,8 +2217,27 @@ export const layerAppServerClientFactory: Layer.Layer<
     const { native: nativeEventLogger } = yield* ProviderEventLoggers.ProviderEventLoggers;
     const agentScope = yield* AgentScope;
     const portDiscovery = yield* PortScanner.PortDiscovery;
+    // A policy holds for the process and every thread start asks, so an answer is kept. A probe
+    // that got none counts as allowed and is asked again by the next thread.
+    const refusedAnswers = new Map<string, boolean>();
 
     return CodexAppServerClientFactory.of({
+      mcpServerRefused: Effect.fn("CodexAdapterV2.mcpServerRefused")(function* (input) {
+        const binaryPath = input.settings.binaryPath || "codex";
+        const key = [binaryPath, input.settings.homePath, input.name, input.url].join("\0");
+        const known = refusedAnswers.get(key);
+        if (known !== undefined) return known;
+        const answer = yield* probeCodexMcpServerRefused({
+          binaryPath,
+          homePath: input.settings.homePath,
+          cwd: yield* HostProcess.WorkingDirectory,
+          environment: input.environment,
+          name: input.name,
+          url: input.url,
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+        if (answer !== null) refusedAnswers.set(key, answer);
+        return answer ?? false;
+      }),
       open: Effect.fn("CodexAdapterV2.open")(function* (input) {
         const scope = yield* Scope.Scope;
         const environment = {
@@ -2322,6 +2449,38 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           environment: resolvedRuntime?.environment ?? adapterOptions.environment,
         });
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
+        // A managed Codex allowlist can refuse the direct registration, which leaves a thread
+        // with no delegate or wait tool; the main registration keeps both for such a Codex.
+        // Asked once per session: every turn start reads this, and an unanswered probe is slow.
+        let directToolsRefused: boolean | undefined;
+        const readThreadMcpSession = Effect.fn("CodexAdapterV2.readThreadMcpSession")(function* (
+          threadId: ThreadId | null,
+        ) {
+          const session = yield* readMcpSession(threadId);
+          if (session === undefined) return undefined;
+          directToolsRefused ??=
+            clientFactory.mcpServerRefused === undefined
+              ? false
+              : yield* clientFactory.mcpServerRefused({
+                  settings: resolvedRuntime?.config ?? adapterOptions.settings,
+                  environment: resolvedRuntime?.environment ?? adapterOptions.environment,
+                  name: CODEX_T3_DIRECT_MCP_SERVER,
+                  url: session.endpoint,
+                });
+          if (session.readOnly !== true) return { ...session, directToolsRefused };
+          // An unread config switches off only the features; the turn start refuses the rest.
+          const isolation = yield* ensureInitialized.pipe(
+            Effect.andThen(client.raw.request("config/read", { includeLayers: false })),
+            Effect.map(codexToolIsolationFromConfig),
+            withAppServerDeadline("config/read"),
+            Effect.catch(() =>
+              Effect.logWarning("Codex config read failed for a read-only thread.").pipe(
+                Effect.as<CodexToolIsolation>({ servers: [], plugins: [] }),
+              ),
+            ),
+          );
+          return { ...session, directToolsRefused, isolation };
+        });
         const additionalContextByThread = yield* Ref.make(
           new Map<string, NonNullable<CodexTurnStartParams["additionalContext"]>>(),
         );
@@ -6725,6 +6884,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload,
               );
             }
+            if (declinesApprovals(context.input.runtimePolicy)) {
+              return {
+                decision: "decline",
+              } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
+            }
             // T3's Full access policy is granular, under which Codex still asks before commands it
             // deems dangerous. Managed-network asks enforce the user's allowlist, so they still ask.
             if (
@@ -6808,6 +6972,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload,
               );
             }
+            if (declinesApprovals(context.input.runtimePolicy)) {
+              return {
+                decision: "decline",
+              } satisfies CodexSchema.FileChangeRequestApprovalResponse;
+            }
             const allowance = sessionAllowance(payload.threadId, context);
             if (allowance.has("file-change")) {
               return {
@@ -6880,6 +7049,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 `No active Codex turn context for permissions approval turn ${payload.turnId}.`,
                 payload,
               );
+            }
+            if (declinesApprovals(context.input.runtimePolicy)) {
+              return permissionsResponseFromDecision({
+                decision: "decline",
+                permissions: payload.permissions,
+              });
             }
 
             const requestKind = providerRequestKindFromPermissions(payload.permissions);
@@ -7050,6 +7225,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload,
               );
             }
+            if (declinesApprovals(context.input.runtimePolicy)) {
+              return {
+                decision: READ_ONLY_REVIEW_DECISION,
+              } satisfies CodexSchema.ExecCommandApprovalResponse;
+            }
             const allowance = sessionAllowance(payload.conversationId, context);
             if (allowance.has("command")) {
               return {
@@ -7123,6 +7303,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 `No active Codex turn context for apply patch approval thread ${payload.conversationId}.`,
                 payload,
               );
+            }
+            if (declinesApprovals(context.input.runtimePolicy)) {
+              return {
+                decision: READ_ONLY_REVIEW_DECISION,
+              } satisfies CodexSchema.ApplyPatchApprovalResponse;
             }
             const allowance = sessionAllowance(payload.conversationId, context);
             if (allowance.has("file-change")) {
@@ -8503,6 +8688,34 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           },
         );
 
+        // A read-only thread may run only when Codex has no tool server loaded but T3's. An
+        // unanswered or unreadable check fails the turn like a loaded server does.
+        const requireOnlyT3McpServers = Effect.fn("CodexAdapterV2.requireOnlyT3McpServers")(
+          function* (nativeThreadId: string) {
+            const loaded: Array<string> = [];
+            let cursor: string | undefined;
+            do {
+              const page = codexLoadedMcpServers(
+                yield* client.raw
+                  .request("mcpServerStatus/list", {
+                    threadId: nativeThreadId,
+                    detail: "toolsAndAuthOnly",
+                    ...(cursor === undefined ? {} : { cursor }),
+                  })
+                  .pipe(withAppServerDeadline("mcpServerStatus/list")),
+              );
+              loaded.push(...page.loaded.filter((name) => !CODEX_T3_MCP_SERVERS.has(name)));
+              cursor = page.nextCursor;
+            } while (cursor !== undefined);
+            if (loaded.length > 0) {
+              return yield* new ProviderAdapter.ProviderReadOnlyThreadRefusedError({
+                driver: CODEX_PROVIDER,
+                detail: `Codex still has other tool servers loaded for this thread (${loaded.join(", ")}). A read-only thread cannot run on Codex here.`,
+              });
+            }
+          },
+        );
+
         const startNativeTurn = Effect.fn("CodexAdapterV2.startNativeTurn")(
           function* (
             turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
@@ -8514,7 +8727,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               appThreadByNativeThread.set(threadId, turnInput.threadId);
               yield* reportStartupPhase();
             }
-            const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+            const mcpSession = yield* readThreadMcpSession(turnInput.threadId);
             const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
             const config = yield* client
               .request("config/read", { cwd: turnInput.runtimePolicy.cwd, includeLayers: false })
@@ -8547,6 +8760,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
                 }),
               }).pipe(withAppServerDeadline("thread/resume"));
+            }
+            if (
+              mcpSession?.readOnly === true ||
+              turnInput.runtimePolicy.toolAccess === "read-only"
+            ) {
+              yield* requireOnlyT3McpServers(threadId);
             }
             const turnStartParams = yield* buildCodexTurnStartParams({
               cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
@@ -8805,7 +9024,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           request.pipe(
             Effect.catchIf(isCodexThreadNotFoundError, () =>
               Effect.all([
-                readMcpSession(providerThread.appThreadId),
+                readThreadMcpSession(providerThread.appThreadId),
                 readStdioMcpServers(undefined),
               ]).pipe(
                 Effect.flatMap(([mcpSession, stdioMcpServers]) =>
@@ -8986,7 +9205,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               Effect.andThen(ensureInitialized),
               Effect.andThen(
                 Effect.all([
-                  mcpSessions.read(threadInput.threadId),
+                  readThreadMcpSession(threadInput.threadId),
                   readStdioMcpServers(threadInput.runtimePolicy.cwd),
                   adapterOptions.models ?? Effect.succeed([]),
                 ]),
@@ -9047,7 +9266,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
                   threadId: appThreadId,
-                  mcpSession: yield* readMcpSession(appThreadId),
+                  mcpSession: yield* readThreadMcpSession(appThreadId),
                   stdioMcpServers,
                   ...(threadInput.modelSelection === undefined
                     ? {}
@@ -10228,7 +10447,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   excludeTurns: true,
                   ...codexThreadRuntimeParams({
                     threadId: threadInput.providerThread.appThreadId,
-                    mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
+                    mcpSession: yield* readThreadMcpSession(threadInput.providerThread.appThreadId),
                     stdioMcpServers,
                   }),
                 });
@@ -10281,7 +10500,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
                 ...codexThreadRuntimeParams({
                   threadId: threadInput.targetThreadId,
-                  mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
+                  mcpSession: yield* readThreadMcpSession(threadInput.targetThreadId),
                   stdioMcpServers,
                   ...(threadInput.modelSelection === undefined
                     ? {}

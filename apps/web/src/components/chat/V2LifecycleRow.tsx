@@ -51,6 +51,7 @@ import {
   ArrowRightLeftIcon,
   ArrowRightIcon,
   EraserIcon,
+  HandshakeIcon,
   GitForkIcon,
   MessageSquareIcon,
 } from "lucide-react";
@@ -72,7 +73,7 @@ import { cn } from "~/lib/utils";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { subagentResumedSince } from "./V2LifecycleRow.logic";
 import { Button, InlineButton } from "../ui/button";
-import { T3Wordmark } from "../T3Wordmark";
+import { AppMark } from "../AppMark";
 
 export type { HandoffTimelineRun } from "@t3tools/client-runtime/handoff";
 
@@ -159,7 +160,7 @@ export function V2LifecycleRow(props: {
     return (
       <WorkLogRow
         data-v2-item-type={item.type}
-        icon={<T3Wordmark className="size-4 text-icon-muted" aria-hidden />}
+        icon={<AppMark className="size-4 text-icon-muted" aria-hidden />}
         label={
           item.title ? (
             <T>
@@ -678,6 +679,12 @@ function EnvironmentHandoffRow({
 export function FreshSessionRow() {
   const gt = useGT();
   return <TimelineSystemDivider label={gt`New session`} icon={EraserIcon} />;
+}
+
+/** Marks a message whose turn the agent worked out with a partner on the other provider. */
+export function CollaborationRow() {
+  const gt = useGT();
+  return <TimelineSystemDivider label={gt`Collaboration`} icon={HandshakeIcon} />;
 }
 
 /** A same-harness model or effort change. Shows only what changed. */

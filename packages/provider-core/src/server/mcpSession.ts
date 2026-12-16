@@ -62,6 +62,11 @@ export interface McpProviderSessionConfig {
   /** Omit preview_* instructions when the user withholds agent browser access. */
   readonly browserToolsAvailable: boolean;
   readonly capabilities?: ReadonlySet<string>;
+  /**
+   * The thread is read-only. T3 withholds the user's servers and refuses its own write tools; an
+   * adapter must also give the agent nothing else that writes, or refuse the turn.
+   */
+  readonly readOnly?: boolean;
   readonly agentDeviceEnvironment?: Readonly<Record<string, string>>;
   /** True while a delegated task this thread started will wake it with its result. */
   readonly hasPendingWake?: Effect.Effect<boolean>;

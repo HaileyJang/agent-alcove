@@ -174,7 +174,6 @@ export interface ThreadRightPanelState {
   dismissedDeviceSurfaceIds?: string[];
   maximized?: true;
   proactiveDiffTurnId?: RunId;
-  proactiveSubagentsKey?: string;
   proactivePullRequestsKey?: string;
 }
 
@@ -201,7 +200,6 @@ interface RightPanelStoreState {
     request:
       | Extract<RightPanelSurface, { kind: "pull-request" }>
       | (Extract<RightPanelSurface, { kind: "pull-requests" }> & { key?: string })
-      | { kind: "subagents"; key: string }
       | { kind: "diff"; turnId: RunId },
     expectedUserActionRevision: number,
     activateExisting?: boolean,
@@ -533,7 +531,6 @@ const updateThreadStateMap = (
     next.surfaces.length === 0 &&
     !next.dismissedDeviceSurfaceIds?.length &&
     next.proactiveDiffTurnId === undefined &&
-    next.proactiveSubagentsKey === undefined &&
     next.proactivePullRequestsKey === undefined
   ) {
     if (!(threadKey in byThreadKey)) return byThreadKey;
@@ -933,9 +930,6 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                   ...(typeof validThreadState?.proactiveDiffTurnId === "string"
                     ? { proactiveDiffTurnId: RunId.make(validThreadState.proactiveDiffTurnId) }
                     : {}),
-                  ...(typeof validThreadState?.proactiveSubagentsKey === "string"
-                    ? { proactiveSubagentsKey: validThreadState.proactiveSubagentsKey }
-                    : {}),
                   ...(typeof validThreadState?.proactivePullRequestsKey === "string"
                     ? { proactivePullRequestsKey: validThreadState.proactivePullRequestsKey }
                     : {}),
@@ -973,26 +967,6 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
 
 // One counter for every file tab, so a reopened tab never reuses a request a viewer already handled.
 let lastFileRevealRequestId = 0;
-
-function subagentsKeyIds(key: string | undefined): string[] {
-  if (!key) return [];
-  return key.split(",").filter((id) => id.length > 0);
-}
-
-function subagentsKeyAlreadySeen(seenKey: string | undefined, nextKey: string): boolean {
-  const nextIds = subagentsKeyIds(nextKey);
-  if (nextIds.length === 0) return true;
-  const seenIds = new Set(subagentsKeyIds(seenKey).flatMap((entry) => entry.split("|")));
-  // One child's records are `|`-joined; a follow-up adds a record to an entry already offered.
-  return nextIds.every((entry) => entry.split("|").some((id) => seenIds.has(id)));
-}
-
-function mergeSubagentsKeys(seenKey: string | undefined, nextKey: string): string {
-  const merged = new Set(
-    [...subagentsKeyIds(seenKey), ...subagentsKeyIds(nextKey)].flatMap((entry) => entry.split("|")),
-  );
-  return [...merged].sort().join(",");
-}
 
 export const useRightPanelStore = create<RightPanelStoreState>()(
   persist(
@@ -1040,30 +1014,6 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             return automaticUpdate(state, threadKey, (thread) => ({
               ...(opened ? upsertSurface(thread, singletonSurface("diff")) : thread),
               proactiveDiffTurnId: request.turnId,
-            }));
-          }
-          if (request.kind === "subagents") {
-            const current = selectThreadRightPanelState(state.byThreadKey, ref);
-            if (subagentsKeyAlreadySeen(current.proactiveSubagentsKey, request.key)) {
-              // Keep a seen child's new aliases, so it stays seen once its older records drop out.
-              const merged = mergeSubagentsKeys(current.proactiveSubagentsKey, request.key);
-              if (merged === current.proactiveSubagentsKey) return state;
-              return automaticUpdate(state, threadKey, (thread) => ({
-                ...thread,
-                proactiveSubagentsKey: merged,
-              }));
-            }
-            const alreadyInSurfaces =
-              !activateExisting &&
-              current.isOpen &&
-              current.surfaces.some((entry) => entry.id === "subagents");
-            opened =
-              (state.userActionRevisionByThreadKey[threadKey] ?? 0) ===
-                expectedUserActionRevision && !alreadyInSurfaces;
-            // Record the union of offered ids even when refused, so an omitted child shrinking the key does not reopen.
-            return automaticUpdate(state, threadKey, (thread) => ({
-              ...(opened ? upsertSurface(thread, singletonSurface("subagents")) : thread),
-              proactiveSubagentsKey: mergeSubagentsKeys(thread.proactiveSubagentsKey, request.key),
             }));
           }
           const current = selectThreadRightPanelState(state.byThreadKey, ref);

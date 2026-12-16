@@ -392,6 +392,14 @@
       "types": "./src/state/issues.ts",
       "default": "./src/state/issues.ts"
     },
+    "./state/my-work": {
+      "types": "./src/state/myWork.ts",
+      "default": "./src/state/myWork.ts"
+    },
+    "./state/catch-up": {
+      "types": "./src/state/catchUp.ts",
+      "default": "./src/state/catchUp.ts"
+    },
     "./state/pull-requests": {
       "types": "./src/state/pullRequests.ts",
       "default": "./src/state/pullRequests.ts"

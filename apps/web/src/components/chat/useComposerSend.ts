@@ -274,6 +274,8 @@ interface ComposerSendInput {
   readonly keepFullHistory: boolean;
   /** `/clear` can arm a fresh session on this thread. */
   readonly freshSessionAvailable: boolean;
+  /** The running turn already works with a partner, so a steer joins it. */
+  readonly activeRunCollaborates: boolean;
   readonly resumeCompactionTokens: number | null;
   readonly usageLimitsKey: string | null;
   readonly usageLimitsOffered: boolean;
@@ -373,6 +375,7 @@ export function useComposerSend(input: ComposerSendInput) {
     panelAnimationDurationMs,
     keepFullHistory,
     freshSessionAvailable,
+    activeRunCollaborates,
     resumeCompactionTokens,
     usageLimitsKey,
     usageLimitsOffered,
@@ -834,6 +837,7 @@ export function useComposerSend(input: ComposerSendInput) {
       selectedProviderModels: ctxSelectedProviderModels,
       selectedPromptEffort: ctxSelectedPromptEffort,
       selectedModelSelection: ctxSelectedModelSelection,
+      collaboration: ctxCollaboration,
     } = sendCtx;
     const { images: composerImages, previewAnnotations: composerPreviewAnnotations } =
       mergeDirectPreviewAnnotation({
@@ -1093,6 +1097,8 @@ export function useComposerSend(input: ComposerSendInput) {
       phase,
       dispatchMode,
       freshContext: freshArm !== undefined,
+      collaboration: ctxCollaboration,
+      activeRunCollaborates,
     });
     if (missingWorktreeBaseBranch) {
       setThreadError(
@@ -1677,6 +1683,8 @@ export function useComposerSend(input: ComposerSendInput) {
           interactionMode: DEFAULT_INTERACTION_MODE,
           dispatchMode: turnDispatchMode,
           ...(freshArm === undefined ? {} : { freshContext: true }),
+          // The server drops it for a command and for a steer that joins a collaborating turn.
+          ...(ctxCollaboration ? { collaboration: true } : {}),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,
         },

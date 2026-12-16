@@ -671,51 +671,68 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
     ProviderAdapterRegistry.layerFromAdapters([adapter, ...extraAdapters]),
     { runEffectWorker: false },
   );
-  const startFirstTurn = Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
-    const threadId = ThreadId.make(`thread:${name}`);
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create"),
-      threadId,
-      projectId: ProjectId.make(`project:${name}`),
-      title: "Steer with changed options",
-      modelSelection: runSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: cwd,
-      createdBy: "user",
-      creationSource: "web",
+  const startFirst = (
+    flags: {
+      readonly collaboration?: true;
+      readonly outputSchema?: { readonly type: "object" };
+    } = {},
+  ) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make(`thread:${name}`);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId,
+        projectId: ProjectId.make(`project:${name}`),
+        title: "Steer with changed options",
+        modelSelection: runSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: cwd,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const running = yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkScoped,
+      );
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("first"),
+        threadId,
+        messageId: MessageId.make("message:first"),
+        text: "first",
+        attachments: [],
+        modelSelection: runSelection,
+        ...flags,
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+      yield* Fiber.join(running);
+      // Ingestion checks turn ownership under this lock after committing the running turn.
+      yield* (yield* ThreadCommandExecutor.ThreadCommandExecutor).withLock(threadId, Effect.void);
+      return threadId;
     });
-    const running = yield* orchestrator.streamDomainEvents.pipe(
-      Stream.filter(
-        (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
-      ),
-      Stream.take(1),
-      Stream.runDrain,
-      Effect.forkScoped,
-    );
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make("first"),
-      threadId,
-      messageId: MessageId.make("message:first"),
-      text: "first",
-      attachments: [],
-      modelSelection: runSelection,
-      dispatchMode: { type: "start_immediately" },
-      createdBy: "user",
-      creationSource: "web",
-    });
-    yield* worker.drain();
-    yield* Fiber.join(running);
-    // Ingestion checks turn ownership under this lock after committing the running turn.
-    yield* (yield* ThreadCommandExecutor.ThreadCommandExecutor).withLock(threadId, Effect.void);
-    return threadId;
-  });
-  return { cwd, events, started, steered, steeredSelections, interrupted, layer, startFirstTurn };
+  return {
+    cwd,
+    events,
+    started,
+    steered,
+    steeredSelections,
+    interrupted,
+    layer,
+    startFirst,
+    startFirstTurn: startFirst(),
+  };
 });
 
 it.effect.each([
@@ -4214,6 +4231,473 @@ it.effect(
         assert.include(String(again.cause), "will run when the turn ends");
       }).pipe(Effect.provide(layer));
     }),
+);
+
+const collaborationSend = (
+  name: string,
+  id: string,
+  text: string,
+  extra: {
+    readonly attachments?: OrchestrationV2ConversationMessage["attachments"];
+    readonly dispatchMode?: { readonly type: "queue_after_active" };
+    readonly freshContext?: true;
+  } = {},
+) =>
+  Effect.gen(function* () {
+    yield* (yield* Orchestrator.OrchestratorV2).dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(id),
+      threadId: ThreadId.make(`thread:${name}`),
+      messageId: MessageId.make(`message:${id}`),
+      text,
+      attachments: extra.attachments ?? [],
+      modelSelection: runSelection,
+      collaboration: true,
+      ...(extra.freshContext ? { freshContext: true } : {}),
+      ...(extra.dispatchMode === undefined
+        ? { dispatchMode: { type: "start_immediately" }, deliveryIntent: "auto" }
+        : { dispatchMode: extra.dispatchMode }),
+      createdBy: "user",
+      creationSource: "web",
+    });
+  });
+
+// Ends a provider turn as completed and waits until the queued message after it is running.
+const finishTurnAndStartNext = (
+  threadId: ThreadId,
+  events: Queue.Queue<ProviderAdapter.ProviderAdapterV2Event>,
+  finished: ProviderAdapter.ProviderAdapterV2TurnInput,
+  nextMessageId: MessageId,
+) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const turn = (yield* orchestrator.getThreadProjection(threadId)).providerTurns.find(
+      (candidate) => candidate.runAttemptId === finished.attemptId,
+    )!;
+    const completed = yield* orchestrator.streamDomainEvents.pipe(
+      Stream.filter(
+        (event) =>
+          event.type === "run.updated" &&
+          event.payload.id === finished.runId &&
+          event.payload.status === "completed",
+      ),
+      Stream.take(1),
+      Stream.runDrain,
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    const leftQueue = yield* orchestrator.streamDomainEvents.pipe(
+      Stream.filter(
+        (event) =>
+          event.type === "run.updated" &&
+          event.payload.userMessageId === nextMessageId &&
+          event.payload.status !== "queued",
+      ),
+      Stream.take(1),
+      Stream.runDrain,
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    const running = yield* orchestrator.streamDomainEvents.pipe(
+      Stream.filter(
+        (event) =>
+          event.type === "provider-turn.updated" &&
+          event.payload.status === "running" &&
+          event.payload.id !== turn.id,
+      ),
+      Stream.take(1),
+      Stream.runDrain,
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* Queue.offer(events, {
+      type: "provider_turn.updated",
+      driver,
+      providerTurn: { ...turn, status: "completed", completedAt: yield* DateTime.now },
+    });
+    yield* Queue.offer(events, {
+      type: "turn.terminal",
+      driver,
+      providerThreadId: turn.providerThreadId,
+      providerTurnId: turn.id,
+      runOrdinal: finished.runOrdinal,
+      status: "completed",
+      failure: null,
+      threadDisposition: "reusable",
+    });
+    // Settling the finished run releases the queue, and the released run then starts its turn.
+    yield* Fiber.join(completed);
+    yield* worker.drain();
+    yield* Fiber.join(leftQueue);
+    yield* worker.drain();
+    yield* Fiber.join(running);
+    yield* (yield* ThreadCommandExecutor.ThreadCommandExecutor).withLock(threadId, Effect.void);
+  });
+
+it.effect("a Collaboration send waits for its own turn, and a command sent with it stays one", () =>
+  Effect.gen(function* () {
+    const name = "collaboration-own-turn";
+    const { events, started, steered, layer, startFirstTurn } = yield* goalHarness(name);
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirstTurn;
+      // With an image `/review` is an ordinary steer, which the provider still runs as its command.
+      yield* collaborationSend(name, "command-image", "/review", {
+        attachments: [
+          {
+            type: "image",
+            id: ChatAttachmentId.make("collaboration-image"),
+            name: "screenshot.png",
+            mimeType: "image/png",
+            sizeBytes: 4,
+          },
+        ],
+      });
+      yield* collaborationSend(name, "command", "/review");
+      yield* collaborationSend(name, "pair", "pair on this");
+      yield* worker.drain();
+
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const runOf = (id: string) =>
+        projection.runs.find((run) => run.userMessageId === MessageId.make(`message:${id}`));
+      assert.deepEqual(steered, ["/review"]);
+      assert.deepEqual(
+        projection.runs.map((run) => [run.status, run.collaboration]),
+        [
+          ["running", undefined],
+          ["queued", undefined],
+          ["queued", true],
+        ],
+      );
+      assert.equal(runOf("command")?.status, "queued");
+      const pair = runOf("pair")!;
+      assert.isTrue(pair.collaboration);
+
+      const refused = yield* orchestrator
+        .dispatch({
+          type: "queued-message.promote-to-steer",
+          commandId: CommandId.make("promote"),
+          threadId,
+          queuedRunId: pair.id,
+          targetRunId: started[0]!.runId,
+        })
+        .pipe(Effect.flip);
+      assert.include(
+        String(refused.cause),
+        "A Collaboration message can't steer the current turn.",
+      );
+
+      // The queue then runs in order: the command as typed, the pairing with its section.
+      yield* finishTurnAndStartNext(
+        threadId,
+        events,
+        started[0]!,
+        MessageId.make("message:command"),
+      );
+      yield* finishTurnAndStartNext(threadId, events, started[1]!, MessageId.make("message:pair"));
+      assert.equal(started[1]!.message.text, "/review");
+      assert.isTrue(started[2]!.message.text.startsWith("pair on this\n\n## Collaboration\n"));
+      const ran = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        ran.turnItems.flatMap((item) =>
+          item.type === "user_message" ? [[item.text, item.collaboration]] : [],
+        ),
+        [
+          ["first", undefined],
+          ["/review", undefined],
+          ["/review", undefined],
+          ["pair on this", true],
+        ],
+      );
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("a turn that collaborates is told how, and later Collaboration sends join it", () =>
+  Effect.gen(function* () {
+    const name = "collaboration-join";
+    const { started, steered, layer, startFirst } = yield* goalHarness(name);
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirst({ collaboration: true, outputSchema: { type: "object" } });
+
+      // The provider reads the section last; the saved message keeps the user's words only.
+      const sent = started[0]!.message.text;
+      const section = sent.indexOf("\n\n## Collaboration\n");
+      assert.isTrue(sent.startsWith("first\n\n"));
+      assert.isAbove(section, sent.indexOf("t3_submit_output"));
+      assert.include(sent.slice(section), '"driverKind":"claudeAgent"');
+      const before = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(before.messages[0]?.text, "first");
+      assert.isTrue(before.runs[0]?.collaboration);
+      assert.deepEqual(
+        before.turnItems.flatMap((item) =>
+          item.type === "user_message" ? [item.collaboration] : [],
+        ),
+        [true],
+      );
+
+      yield* collaborationSend(name, "more", "also this");
+      yield* collaborationSend(name, "later", "and this", {
+        dispatchMode: { type: "queue_after_active" },
+      });
+      yield* worker.drain();
+      const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.status === "queued",
+      )!;
+      assert.isTrue(queued.collaboration);
+      yield* orchestrator.dispatch({
+        type: "queued-message.promote-to-steer",
+        commandId: CommandId.make("promote"),
+        threadId,
+        queuedRunId: queued.id,
+        targetRunId: started[0]!.runId,
+      });
+      yield* worker.drain();
+
+      // Both joined the running pairing: no second turn, and no marker of their own.
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(steered, ["also this", "and this"]);
+      assert.lengthOf(started, 1);
+      assert.isFalse(after.runs.some((run) => run.status === "queued"));
+      assert.deepEqual(
+        after.turnItems.flatMap((item) =>
+          item.type === "user_message" ? [item.collaboration] : [],
+        ),
+        [true, undefined, undefined],
+      );
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+/** The partner that `parent`'s turn started finishes a round, and its reply wakes the thread. */
+const partnerReplies = (threadId: ThreadId, parent: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const taskId = NodeId.make("task:partner");
+    const messageId = MessageId.make("message:wake");
+    const parentRun = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+      (run) => run.id === parent.runId,
+    )!;
+    const now = yield* DateTime.now;
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        {
+          id: EventId.make("event:partner:cohort"),
+          type: "run.updated",
+          threadId,
+          runId: parent.runId,
+          occurredAt: now,
+          payload: {
+            ...parentRun,
+            delegatedCompletion: {
+              disposition: "open",
+              nextGeneration: 2,
+              delivery: { generation: 1, messageId, taskIds: [taskId] },
+            },
+          },
+        },
+        {
+          id: EventId.make("event:partner:task"),
+          type: "subagent.updated",
+          threadId,
+          runId: parent.runId,
+          nodeId: taskId,
+          occurredAt: now,
+          payload: {
+            id: taskId,
+            threadId,
+            runId: parent.runId,
+            parentNodeId: parent.rootNodeId,
+            origin: "app_owned",
+            createdBy: "agent",
+            driver,
+            providerInstanceId: instanceId,
+            providerThreadId: null,
+            childThreadId: null,
+            nativeTaskRef: null,
+            prompt: "Review the plan",
+            title: "Partner",
+            model: null,
+            completionWake: "always",
+            completionDelivery: { state: "claimed", observedByRunId: null },
+            status: "completed",
+            result: "VERDICT: CHANGES NEEDED",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+          },
+        },
+      ],
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("wake"),
+      threadId,
+      messageId,
+      text: "Delegated task completed",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      delegatedCompletion: { parentRunId: parent.runId, generation: 1, taskIds: [taskId] },
+      createdBy: "agent",
+      creationSource: "server",
+    });
+  });
+
+it.effect("a Collaboration steer that ends up with a turn of its own keeps its partner", () =>
+  Effect.gen(function* () {
+    const name = "collaboration-fallback";
+    const { started, layer, startFirst } = yield* nextTurnSelectionHarness(
+      name,
+      false,
+      true,
+      Effect.void,
+      true,
+      undefined,
+      (turn) =>
+        Effect.fail(
+          new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+            driver,
+            providerThreadId: turn.providerThread.id,
+            providerTurnId: turn.providerTurnId,
+          }),
+        ),
+    );
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirst({ collaboration: true });
+
+      // The running pairing declines the first steer; a fresh session never steers at all.
+      yield* collaborationSend(name, "declined", "also this");
+      yield* collaborationSend(name, "fresh", "start over", { freshContext: true });
+      yield* worker.drain();
+
+      // A partner's reply that the turn does not take wakes a turn of its own, which still pairs.
+      yield* partnerReplies(threadId, started[0]!);
+      yield* worker.drain();
+
+      const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.filter(
+        (run) => run.status === "queued",
+      );
+      assert.lengthOf(started, 1);
+      assert.deepEqual(
+        Object.fromEntries(queued.map((run) => [run.userMessageId, run.collaboration])),
+        { "message:declined": true, "message:fresh": true, "message:wake": true },
+      );
+
+      // Edited into a command, a queued message runs alone.
+      const fresh = queued.find((run) => run.freshContext === true)!;
+      yield* orchestrator.dispatch({
+        type: "queued-run.edit",
+        commandId: CommandId.make("edit"),
+        threadId,
+        runId: fresh.id,
+        text: "/review",
+      });
+      const edited = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.id === fresh.id,
+      );
+      assert.isUndefined(edited?.collaboration);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+// The turn that runs when the partner answers is an ordinary one, or another Collaboration request.
+it.effect.each([false, true])(
+  "a partner's late reply waits out another request's turn and wakes its own (Collaboration: %s)",
+  (otherCollaborates) =>
+    Effect.gen(function* () {
+      const name = `collaboration-late-reply-${otherCollaborates}`;
+      const { events, started, steered, layer, startFirst } = yield* goalHarness(name);
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const threadId = yield* startFirst({ collaboration: true });
+
+        // The lead's wait ran out and its turn ended before the partner answered.
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("other"),
+          threadId,
+          messageId: MessageId.make("message:other"),
+          text: "something else",
+          attachments: [],
+          modelSelection: runSelection,
+          ...(otherCollaborates ? { collaboration: true } : {}),
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* finishTurnAndStartNext(
+          threadId,
+          events,
+          started[0]!,
+          MessageId.make("message:other"),
+        );
+        yield* partnerReplies(threadId, started[0]!);
+        yield* worker.drain();
+
+        // Steered into that turn, the reply would arrive without the section, or count toward
+        // the other request's sign-off.
+        assert.deepEqual(steered, []);
+        const wake = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+          (run) => run.userMessageId === MessageId.make("message:wake"),
+        );
+        assert.deepEqual([wake?.status, wake?.collaboration], ["queued", true]);
+
+        yield* finishTurnAndStartNext(
+          threadId,
+          events,
+          started[1]!,
+          MessageId.make("message:wake"),
+        );
+        assert.include(started[2]!.message.text, "\n\n## Collaboration\n");
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect("a run that continues a Collaboration turn still collaborates", () =>
+  Effect.gen(function* () {
+    const { started, layer, startFirst } = yield* goalHarness("collaboration-resume");
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = yield* startFirst({ collaboration: true });
+      const first = started[0]!;
+      yield* orchestrator.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("stop"),
+        threadId,
+        runId: first.runId,
+      });
+      yield* worker.drain();
+      yield* (yield* ThreadCommandExecutor.ThreadCommandExecutor).withLock(threadId, Effect.void);
+
+      // The user presses Resume: the message is empty and carries no flag of its own.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("resume"),
+        threadId,
+        messageId: MessageId.make("message:resume"),
+        text: "",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        manualContinuationOfRunId: first.runId,
+        createdBy: "user",
+        creationSource: "web",
+      });
+
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        projection.runs.map((run) => [run.manualContinuationOfRunId, run.collaboration]),
+        [
+          [undefined, true],
+          [first.runId, true],
+        ],
+      );
+    }).pipe(Effect.provide(layer));
+  }),
 );
 
 // A fresh message skips compaction as its own turn, which steering a running turn would not.

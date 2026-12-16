@@ -260,6 +260,11 @@ const atCeilingClient: McpInvocationContext.McpInvocationScope = {
   },
 };
 const previewOnly = { ...fullAccess, capabilities: new Set(["preview"] as const) };
+// A thread created read-only, in the mode that otherwise allows the most.
+const readOnlyThread: McpInvocationContext.McpInvocationScope = {
+  ...fullAccess,
+  thread: { ...fullAccess.thread!, readOnly: true },
+};
 
 it.effect.each([
   ["reads", ended, {}, "ran"],
@@ -329,6 +334,16 @@ it.effect.each([
   ["writes_owner_work", linkedClient, {}, "capability_denied"],
   ["writes_owner_work", atCeilingClient, {}, "ran"],
   ["writes_environment", atCeilingClient, {}, "capability_denied"],
+
+  ["reads", readOnlyThread, {}, "ran"],
+  ["reads_as_caller", readOnlyThread, {}, "ran"],
+  ["acts_as_caller", readOnlyThread, {}, "capability_denied"],
+  ["writes", readOnlyThread, {}, "capability_denied"],
+  ["writes_with_capability", readOnlyThread, {}, "capability_denied"],
+  ["writes_threads", readOnlyThread, {}, "capability_denied"],
+  ["starts_threads", readOnlyThread, {}, "capability_denied"],
+  ["writes_environment", readOnlyThread, {}, "capability_denied"],
+  ["writes_owner_work", readOnlyThread, {}, "capability_denied"],
 ] as const)("%s from %o with %o: %s", ([tool, scope, args, expected]) =>
   call(tool, scope, args).pipe(
     Effect.map((outcome) => expect(outcome).toBe(expected)),

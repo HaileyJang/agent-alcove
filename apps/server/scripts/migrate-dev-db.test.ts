@@ -2,12 +2,14 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { runMigrations } from "../src/persistence/Migrations.ts";
+import { checkForkHome } from "@t3tools/shared/forkHome";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { dropResumableFamilies, runMigrateDevDb } from "./migrate-dev-db.ts";
 
@@ -312,6 +314,94 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
         }),
       );
       assert.equal(threads, 14, "the shared database is untouched");
+    }),
+  );
+
+  it.effect("refuses to drop from T3 Code's databases before opening them", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const homeDirectory = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-home-" }),
+      );
+      const sharedHome = path.join(homeDirectory, ".agent-alcove");
+      const scratch = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-scratch-" });
+      const elsewhere = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-link-" });
+      const live = path.join(homeDirectory, ".t3", "userdata", "statev2.sqlite");
+      const offline = path.join(homeDirectory, ".t3", "dev", "statev2.sqlite");
+      for (const [index, database] of [live, offline].entries()) {
+        const fixtureDir = path.join(scratch, String(index));
+        yield* fs.makeDirectory(fixtureDir, { recursive: true });
+        yield* fs.makeDirectory(path.dirname(database), { recursive: true });
+        yield* fs.rename(yield* createFixtureSource(fixtureDir), database);
+      }
+      const hardLink = path.join(elsewhere, "copy.sqlite");
+      yield* fs.link(live, hardLink);
+      const options = { sharedHome, homeDirectory };
+
+      for (const named of [live, hardLink]) {
+        const refused = yield* Effect.flip(dropResumableFamilies(named, options));
+        assert.equal(refused._tag, "MigrateDevDbSharedHomeError", named);
+      }
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(dropResumableFamilies(offline, options))));
+
+      for (const database of [live, offline]) {
+        const threads = yield* withDatabase(
+          database,
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const [row] = yield* sql<{ n: number }>`
+              SELECT COUNT(*) AS n FROM orchestration_v2_projection_threads`;
+            return Number(row?.n ?? 0);
+          }),
+        );
+        assert.equal(threads, 14, `${database} is untouched`);
+      }
+    }),
+  );
+
+  it.effect("refuses T3 Code's home as a destination and leaves it untouched", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sourceDir = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-src-" });
+      const homeDirectory = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-home-" }),
+      );
+      const source = yield* createFixtureSource(sourceDir);
+      const upstream = path.join(homeDirectory, ".t3");
+      const upstreamDatabase = path.join(upstream, "userdata", "statev2.sqlite");
+      yield* fs.makeDirectory(path.dirname(upstreamDatabase), { recursive: true });
+      yield* fs.writeFileString(upstreamDatabase, "upstream");
+      const listing = fs.readDirectory(upstream, { recursive: true });
+      const before = (yield* listing).toSorted();
+
+      const exit = yield* runMigrateDevDb(
+        { baseDir: upstream, source, projects: 5, threadsPerProject: 2 },
+        { sharedHome: sourceDir, homeDirectory },
+      ).pipe(Effect.exit);
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.deepStrictEqual((yield* listing).toSorted(), before);
+      assert.equal(yield* fs.readFileString(upstreamDatabase), "upstream");
+    }),
+  );
+
+  it.effect("marks the home it seeds, so the server accepts it", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const sourceDir = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-src-" });
+      const homeDirectory = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-home-" });
+      const destDir = yield* fs.makeTempDirectoryScoped({ prefix: "migrate-dev-db-dest-" });
+      const source = yield* createFixtureSource(sourceDir);
+
+      yield* runMigrateDevDb(
+        { baseDir: destDir, source, projects: 5, threadsPerProject: 2 },
+        { sharedHome: sourceDir, homeDirectory },
+      );
+
+      // Throws for a home that holds a database Agent Alcove did not claim.
+      checkForkHome({ homeDirectory, baseDir: destDir });
     }),
   );
 

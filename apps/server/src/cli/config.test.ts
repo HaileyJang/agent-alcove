@@ -31,7 +31,8 @@ import {
   SERVICE_LAUNCHER_CONTEXT_ENV,
   SERVICE_LAUNCHER_PROTOCOL,
 } from "../cloud/serviceProtocol.ts";
-import { deriveServerPaths } from "../config.ts";
+import { FORK_HOME_MARKER_FILE_NAME, upstreamHomePath } from "@t3tools/shared/forkHome";
+import { deriveServerPaths, ensureServerDirectories } from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
 import { resolveLocalOrigin } from "../startupAccess.ts";
@@ -178,6 +179,29 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       Effect.mapError(String),
       Effect.result,
     );
+
+  it.effect("never writes Agent Alcove's mark through a link into T3 Code's home", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const homeDirectory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-fork-home-" });
+      const upstreamHome = upstreamHomePath(homeDirectory);
+      const baseDir = path.join(homeDirectory, ".agent-alcove");
+      yield* fs.makeDirectory(upstreamHome);
+      yield* fs.makeDirectory(baseDir);
+      yield* fs.symlink(
+        path.join(upstreamHome, "planted"),
+        path.join(baseDir, FORK_HOME_MARKER_FILE_NAME),
+      );
+
+      yield* ensureServerDirectories(yield* deriveExplicitServerPaths(baseDir, undefined)).pipe(
+        Effect.provideService(HostProcess.HomeDirectory, homeDirectory),
+      );
+
+      expect(yield* fs.readDirectory(upstreamHome)).toEqual([]);
+      expect(yield* fs.exists(path.join(baseDir, "userdata"))).toBe(true);
+    }),
+  );
 
   it.effect("refuses a manual web launch while a lock-aware server owns the T3 home", () =>
     Effect.gen(function* () {

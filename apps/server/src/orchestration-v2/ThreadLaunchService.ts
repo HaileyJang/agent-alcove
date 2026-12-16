@@ -100,6 +100,8 @@ export interface ThreadLaunchInitialMessage {
   readonly context?: import("@t3tools/contracts").OrchestrationMessageContext | undefined;
   /** Ask the first run for a result as data matching this JSON Schema. */
   readonly outputSchema?: Readonly<Record<string, Schema.Json>> | undefined;
+  /** Work the first message out with a partner agent. */
+  readonly collaboration?: boolean | undefined;
 }
 
 export interface ThreadLaunchInput {
@@ -115,6 +117,8 @@ export interface ThreadLaunchInput {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly toolOverrides?: ThreadToolOverrides;
+  /** Starts the thread with no tool that writes; see `OrchestrationV2AppThread.toolAccess`. */
+  readonly toolAccess?: "read-only";
   /** The group a new thread starts in. */
   readonly group?: ThreadGroup;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
@@ -1605,6 +1609,7 @@ const make = Effect.gen(function* () {
                 ...(input.initialMessage.outputSchema === undefined
                   ? {}
                   : { outputSchema: input.initialMessage.outputSchema }),
+                ...(input.initialMessage.collaboration === true ? { collaboration: true } : {}),
                 ...(input.generateTitle === true ? { titleSeed: input.title } : {}),
               };
         const claimDispatch =
@@ -1630,6 +1635,7 @@ const make = Effect.gen(function* () {
                 ...(input.toolOverrides === undefined
                   ? {}
                   : { toolOverrides: input.toolOverrides }),
+                ...(input.toolAccess === undefined ? {} : { toolAccess: input.toolAccess }),
                 ...(input.group === undefined ? {} : { group: input.group }),
                 ...(input.importedNativeThread === undefined
                   ? {}
@@ -1930,6 +1936,7 @@ const make = Effect.gen(function* () {
                 attachments: message.attachments,
                 ...(message.context ? { context: message.context } : {}),
                 ...(run.outputSchema === undefined ? {} : { outputSchema: run.outputSchema }),
+                ...(run.collaboration === true ? { collaboration: true } : {}),
               },
             }),
       },

@@ -8,6 +8,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { afterAll, assert, describe, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
@@ -216,9 +217,9 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         assert.equal(yield* homeFor("~someone/t3-dev"), path.resolve("~someone/t3-dev"));
         assert.equal(yield* homeFor("relative/t3-dev"), path.resolve("relative/t3-dev"));
         assert.equal(yield* homeFor("/tmp/t3-dev"), path.resolve("/tmp/t3-dev"));
-        // An explicit ~/.t3 would put state in the live userdata; leaving it implicit selects ~/.t3/dev.
-        assert.equal(yield* homeFor("~/.t3"), undefined);
-        assert.equal(yield* homeFor("/home/dev/.t3/"), undefined);
+        // An explicit default home would put state in the live userdata; left implicit it selects its dev directory.
+        assert.equal(yield* homeFor("~/.agent-alcove"), undefined);
+        assert.equal(yield* homeFor("/home/dev/.agent-alcove/"), undefined);
       }),
     );
 
@@ -377,13 +378,48 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         }).pipe(Effect.scoped),
       );
 
-      it.effect("seeds a worktree database from ~/.t3 only when it has none", () =>
+      it.effect("refuses T3 Code's home before its lock can be written there", () =>
         Effect.gen(function* () {
           const path = yield* Path.Path;
           const root = yield* makeWorktree;
           const home = path.join(root, "home");
-          NodeFS.mkdirSync(path.join(home, ".t3", "userdata"), { recursive: true });
-          NodeFS.writeFileSync(path.join(home, ".t3", "userdata", "statev2.sqlite"), "");
+          const upstream = path.join(home, ".t3");
+          NodeFS.mkdirSync(path.join(upstream, "userdata"), { recursive: true });
+          NodeFS.writeFileSync(path.join(upstream, "userdata", "statev2.sqlite"), "");
+          const listing = () => NodeFS.readdirSync(upstream, { recursive: true }).toSorted();
+          const before = listing();
+
+          const exit = yield* runDevRunnerWithInput({ ...devServerInput, t3Home: upstream }).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                emptyConfigLayer,
+                netServiceLayer,
+                Layer.succeed(
+                  ChildProcessSpawner.ChildProcessSpawner,
+                  ChildProcessSpawner.make(() => Effect.succeed(mockProcess(0))),
+                ),
+              ),
+            ),
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.WorkingDirectory, root),
+            Effect.provideService(HostProcess.HomeDirectory, home),
+            Effect.provideService(HostProcess.Environment, {}),
+            Effect.scoped,
+            Effect.exit,
+          );
+
+          assert.isTrue(Exit.isFailure(exit));
+          assert.deepStrictEqual(listing(), before);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("seeds a worktree database from the live home only when it has none", () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const root = yield* makeWorktree;
+          const home = path.join(root, "home");
+          NodeFS.mkdirSync(path.join(home, ".agent-alcove", "userdata"), { recursive: true });
+          NodeFS.writeFileSync(path.join(home, ".agent-alcove", "userdata", "statev2.sqlite"), "");
 
           const spawnedArgs = (seed: boolean | undefined) =>
             Effect.gen(function* () {
@@ -415,7 +451,9 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
           const [seedArgs] = yield* spawnedArgs(undefined);
           assert.includeMembers([...(seedArgs ?? [])], ["--base-dir", path.join(root, ".t3")]);
 
-          // Either database means the worktree already has data.
+          // Either database means the worktree already has data. The marker makes the home ours.
+          NodeFS.mkdirSync(path.join(root, ".t3"), { recursive: true });
+          NodeFS.writeFileSync(path.join(root, ".t3", ".agent-alcove-home"), "");
           for (const name of ["state.sqlite", "statev2.sqlite"]) {
             const file = path.join(root, ".t3", "userdata", name);
             NodeFS.mkdirSync(path.dirname(file), { recursive: true });

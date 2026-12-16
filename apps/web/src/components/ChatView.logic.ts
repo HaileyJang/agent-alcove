@@ -1,5 +1,6 @@
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
+import { canCollaborateOn } from "@t3tools/shared/collaboration";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { msg, plural, part } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
@@ -196,42 +197,10 @@ export function shouldOpenProactivePullRequest(
   return targetKey !== null && targetKey !== previousTargetKey;
 }
 
-export function shouldOpenProactiveSubagents(
-  previousSubagentsKey: string | null | undefined,
-  subagentsKey: string | null,
-): boolean {
-  return subagentsKey !== null && subagentsKey !== previousSubagentsKey;
-}
-
-export function resolveProactiveSubagentsOfferRevision(input: {
-  readonly previousSubagentsKey: string | null | undefined;
-  readonly nextSubagentsKey: string;
-  readonly activeSubagentsKey: string | null;
-  readonly panelIsOpen: boolean;
-  readonly observedUserActionRevision: number;
-  readonly currentUserActionRevision: number;
-}): number {
-  if (
-    input.previousSubagentsKey == null ||
-    input.panelIsOpen ||
-    input.activeSubagentsKey === null ||
-    input.nextSubagentsKey === input.previousSubagentsKey
-  ) {
-    return input.observedUserActionRevision;
-  }
-  const previousIds = new Set(input.previousSubagentsKey.split(",").filter((id) => id.length > 0));
-  const activeIds = new Set(input.activeSubagentsKey.split(",").filter((id) => id.length > 0));
-  const hasNewActiveId = input.nextSubagentsKey
-    .split(",")
-    .some((id) => id.length > 0 && !previousIds.has(id) && activeIds.has(id));
-  return hasNewActiveId ? input.currentUserActionRevision : input.observedUserActionRevision;
-}
-
 interface ProactivePanelObservation {
   threadKey: string;
   runningTurnId: RunId | null | undefined;
   targetKey: string | null | undefined;
-  subagentsKey: string | null | undefined;
   userActionTurnId: RunId | null;
   userActionRevision: number;
 }
@@ -247,7 +216,6 @@ export function observeProactivePanelUserChoice(
     threadKey: input.threadKey,
     runningTurnId: sameThread ? previous.runningTurnId : undefined,
     targetKey: sameThread ? previous.targetKey : undefined,
-    subagentsKey: sameThread ? previous.subagentsKey : undefined,
     userActionTurnId: input.runningTurnId ?? (sameThread ? previous.userActionTurnId : null),
     userActionRevision:
       !sameThread || newTurn ? input.userActionRevision : previous.userActionRevision,
@@ -1530,6 +1498,10 @@ export function planComposerTurn(input: {
   readonly dispatchMode: ComposerDispatchMode;
   /** The turn starts a new provider session, so it neither compacts first nor steers. */
   readonly freshContext: boolean;
+  /** Collaboration is on and available for this composer. */
+  readonly collaboration: boolean;
+  /** The running turn already works with a partner, so a steer joins it. */
+  readonly activeRunCollaborates: boolean;
 }) {
   const isFirstMessage =
     !input.sendQueuesBehindSetup && (!input.isServerThread || input.activeMessageCount === 0);
@@ -1543,10 +1515,22 @@ export function planComposerTurn(input: {
     input.resumeCompactionTokens !== null &&
     !input.keepFullHistory &&
     !COMPACT_COMMAND_PATTERN.test(input.messageText);
+  // Mirrors the server, which decides: a slash command never collaborates, and a Collaboration
+  // message gets its own turn unless it steers a turn that already collaborates.
+  const collaborationNeedsOwnTurn =
+    input.collaboration &&
+    canCollaborateOn(input.messageText) &&
+    (input.dispatchMode === "restart" ||
+      (input.dispatchMode === "steer" && !input.activeRunCollaborates));
   const dispatchMode =
-    input.freshContext && (input.dispatchMode === "steer" || input.dispatchMode === "restart")
+    (input.freshContext && (input.dispatchMode === "steer" || input.dispatchMode === "restart")) ||
+    collaborationNeedsOwnTurn
       ? "queue"
       : input.dispatchMode;
+  const turnDispatchMode =
+    compactBeforeSend || (input.sendQueuesBehindSetup && dispatchMode !== "steer")
+      ? ("queue" as const)
+      : dispatchMode;
   return {
     // In worktree mode, require an explicit base branch so we don't silently
     // fall back to local execution when branch selection is missing.
@@ -1562,10 +1546,7 @@ export function planComposerTurn(input: {
         ? input.activeThreadBranch
         : input.plainProjectBaseBranch || "HEAD",
     compactBeforeSend,
-    turnDispatchMode:
-      compactBeforeSend || (input.sendQueuesBehindSetup && dispatchMode !== "steer")
-        ? ("queue" as const)
-        : dispatchMode,
+    turnDispatchMode,
     shouldQueueBehindActiveRun:
       compactBeforeSend ||
       input.sendQueuesBehindSetup ||

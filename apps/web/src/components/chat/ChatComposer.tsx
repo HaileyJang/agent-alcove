@@ -353,6 +353,7 @@ import {
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
+import { resolveComposerCollaboration } from "./composerCollaboration";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
 
@@ -442,6 +443,8 @@ export interface ChatComposerHandle {
     selectedModel: string;
     selectedProviderModels: ReadonlyArray<ServerProvider["models"][number]>;
     shownPendingApprovalIds: ReadonlyArray<RuntimeRequestId>;
+    /** Collaboration is on and can run for a message sent now. */
+    collaboration: boolean;
   };
   validateProviderInput: (providerInput: string) => boolean;
   setMultipleModelSelections: (selections: ReadonlyArray<ModelSelection>) => void;
@@ -488,6 +491,8 @@ export interface ChatComposerProps {
   sideChatDisabledReason?: string | null;
   /** Arms a fresh session for the next message; absent where `/clear` is unavailable. */
   onFreshSession?: (() => void) | undefined;
+  /** The server can run Collaboration turns; without it the toggle is not shown. */
+  collaborationSupported?: boolean;
   environmentUnavailable: {
     readonly label: string;
     readonly connection: EnvironmentConnectionPresentation;
@@ -1075,6 +1080,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   const getComposerDraft = useComposerDraftStore((store) => store.getComposerDraft);
   const setComposerDraftReplyTo = useComposerDraftStore((store) => store.setReplyTo);
+  const setComposerDraftCollaboration = useComposerDraftStore((store) => store.setCollaboration);
   const navigate = useNavigate();
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts or releases server attachment uploads as upload capability, limits and draft attachments change
@@ -1153,6 +1159,30 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
   const noProviderAvailable =
     selectedProviderEntry === undefined && multipleModelSelections === null;
+  const collaboration = resolveComposerCollaboration({
+    supported: props.collaborationSupported === true,
+    on: composerDraft?.collaboration === true,
+    leadDriver: selectedProvider,
+    multipleModels: multipleModelSelections !== null,
+    settings,
+    providerInstanceEntries,
+  });
+  const collaborationUnavailableReason =
+    collaboration?.block === "lead"
+      ? gt`Collaboration pairs Claude with Codex. Pick a Claude or Codex model to use it.`
+      : collaboration?.block === "multiple-models"
+        ? gt`Collaboration works with one model. Pick a single model to use it.`
+        : collaboration?.block === "codex"
+          ? gt`Collaboration needs Codex. Enable it in Settings.`
+          : collaboration?.block === "claude"
+            ? gt`Collaboration needs Claude. Enable it in Settings.`
+            : null;
+  const collaborationSends = collaboration?.sends === true;
+  const handleCollaborationChange = useStableCallback((on: boolean) => {
+    // A send held for its images captured the old choice, so it is cancelled like a mode change.
+    cancelHeldSend();
+    setComposerDraftCollaboration(composerDraftTarget, on);
+  });
   const providerCatalogPending = noProviderAvailable && !providerCatalogKnown;
   const showProviderUnavailable = noProviderAvailable && !providerCatalogPending;
   const providerSetupInstanceId = noProviderAvailable
@@ -3076,6 +3106,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         defaultRuntimeMode={props.defaultRuntimeMode}
         compatibleRuntimeModeOptions={compatibleRuntimeModeOptions}
         handleRuntimeModeChange={handleRuntimeModeChange}
+        collaborationShown={collaboration !== null}
+        collaborationOn={collaboration?.on === true}
+        collaborationUnavailableReason={collaborationUnavailableReason}
+        onCollaborationChange={handleCollaborationChange}
         composerControlsCollapsed={composerControlsCollapsed}
         effortDisplay={settings.effortDisplay}
         permissionsShownInStrip={props.permissionsShownInStrip}
@@ -4186,6 +4220,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         selectedProvider,
         selectedModel,
         selectedProviderModels,
+        collaboration: collaborationSends,
       }),
       setMultipleModelSelections,
       validateProviderInput: (providerInput: string) => {
@@ -4270,6 +4305,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       selectedPromptEffort,
       selectedProvider,
       selectedProviderModels,
+      collaborationSends,
       compactThreadContextStable,
     ],
   );

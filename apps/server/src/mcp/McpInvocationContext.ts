@@ -35,6 +35,8 @@ export interface McpThreadCaller {
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
+  /** The thread's `toolAccess` is read-only; see `OrchestrationV2AppThread.toolAccess`. */
+  readonly readOnly?: boolean;
 }
 
 export interface McpClientCaller {

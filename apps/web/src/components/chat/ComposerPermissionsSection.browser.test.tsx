@@ -6,8 +6,9 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import { ComposerContextPermissions } from "../ComposerContextPermissions";
 import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
+import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
 import { focusRequestedPermission, useComposerMenuProps } from "./composerEventScope";
-import { ComposerPermissionsSection } from "./ComposerFooterControls";
+import { ComposerCollaborationToggle, ComposerPermissionsSection } from "./ComposerFooterControls";
 import { resolveRuntimeModeOption, runtimeModeOptions } from "./runtimeModeConfig";
 
 const options = runtimeModeOptions.map((mode) => resolveRuntimeModeOption(mode));
@@ -96,4 +97,54 @@ it("opens permissions directly from the context strip and applies a supported mo
     .toHaveAttribute("aria-checked", "true");
   await userEvent.keyboard("{Escape}");
   await expect.element(trigger).toHaveFocus();
+});
+
+// The bar shows one of the two at a time; side by side they show that they share one state.
+function CollaborationControls(props: { unavailableReason: string | null }) {
+  const [on, setOn] = useState(false);
+  return (
+    <>
+      <ComposerCollaborationToggle
+        on={on}
+        unavailableReason={props.unavailableReason}
+        onChange={setOn}
+      />
+      <CompactComposerControlsMenu
+        runtimeMode="full-access"
+        runtimeModeOptions={options}
+        showPermissions={false}
+        showCollaboration
+        collaborationOn={on}
+        collaborationUnavailableReason={props.unavailableReason}
+        onCollaborationChange={setOn}
+        onRuntimeModeChange={() => {}}
+      />
+    </>
+  );
+}
+
+it("turns Collaboration on and off from its control and its overflow item, and says why it cannot run", async () => {
+  await using screen = await render(<CollaborationControls unavailableReason={null} />, {
+    router: false, // no routes involved
+  });
+  const toggle = screen.getByRole("button", { name: "Collaboration" });
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+  await userEvent.click(toggle);
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+
+  await userEvent.click(screen.getByRole("button", { name: "More composer controls" }));
+  const item = page.getByRole("menuitemcheckbox", { name: "Collaboration" });
+  await expect.element(item).toHaveAttribute("aria-checked", "true");
+  await userEvent.click(item);
+  await userEvent.keyboard("{Escape}");
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+
+  const reason = "Collaboration needs Codex. Enable it in Settings.";
+  await screen.rerender(<CollaborationControls unavailableReason={reason} />);
+  await expect.element(toggle).toHaveAttribute("aria-disabled", "true");
+  await expect.element(toggle).toHaveAccessibleDescription(reason);
+  // It stays focusable so the reason can be read, and activating it cannot turn it on.
+  (toggle.element() as HTMLElement).focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
 });

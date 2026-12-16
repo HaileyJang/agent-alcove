@@ -6,6 +6,8 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
+import { claimForkHome } from "@t3tools/shared/forkHome";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import { hasPendingMigrations, runMigrations } from "./Migrations.ts";
@@ -144,7 +146,11 @@ const makeLayerConfig = <E, R>(
 ) =>
   Layer.unwrap(
     Effect.gen(function* () {
-      const { dbPath } = yield* ServerConfig.ServerConfig;
+      const { baseDir, dbPath } = yield* ServerConfig.ServerConfig;
+      const homeDirectory = yield* HostProcess.HomeDirectory;
+      // Every command that opens the database passes here, also the ones that skip directory
+      // setup, so the home is claimed before a database can be created or imported in it.
+      yield* Effect.sync(() => claimForkHome({ homeDirectory, baseDir }));
       yield* initializeV2Database(dbPath);
       return fromPath(dbPath);
     }),

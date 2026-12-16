@@ -6,6 +6,7 @@ import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
+import { claimForkHome } from "@t3tools/shared/forkHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
@@ -793,6 +794,10 @@ const startServer = Effect.fn("serverMetrics.startServer")(function* (
   }
   if (options.forge !== undefined) yield* options.forge.setupProject(project);
   const baseDir = path.join(directory, "base");
+  // Marked while still empty: the server and migrate-dev-db refuse an unmarked home that already
+  // holds a database, which is what the seed copy below would make it.
+  const homeDirectory = yield* HostProcess.HomeDirectory;
+  yield* Effect.sync(() => claimForkHome({ homeDirectory, baseDir }));
   // Branch names come from Claude too, so a worktree launch's naming call reaches the fake API.
   yield* fs.makeDirectory(path.join(baseDir, "userdata"), { recursive: true });
   const seeded =

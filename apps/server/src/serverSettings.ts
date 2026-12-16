@@ -356,6 +356,16 @@ function ensureProviderInstanceMutationAllowed(
   return Effect.void;
 }
 
+export type CatchUpProgress = Pick<ServerSettings["catchUp"], "coveredTo" | "pendingRuns">;
+
+const withCatchUpProgress = (
+  settings: ServerSettings,
+  update: (progress: CatchUpProgress) => CatchUpProgress,
+): ServerSettings => {
+  const { coveredTo, pendingRuns } = update(settings.catchUp);
+  return { ...settings, catchUp: { ...settings.catchUp, coveredTo, pendingRuns } };
+};
+
 export class ServerSettingsService extends Context.Service<
   ServerSettingsService,
   {
@@ -382,6 +392,11 @@ export class ServerSettingsService extends Context.Service<
       projectId: ProjectId,
       name: McpServerName,
       server: McpServerProjectOverride | null,
+    ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+
+    /** Catch-up's server-owned values, changed on the latest settings so concurrent runs agree. */
+    readonly updateCatchUpProgress: (
+      update: (progress: CatchUpProgress) => CatchUpProgress,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly withSettingsSnapshot: <A, E, R>(
@@ -452,6 +467,10 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     updateProjectMcpServer: (projectId, name, server) =>
       updateTestSettings((currentSettings) =>
         Effect.succeed(setProjectMcpServer(currentSettings, projectId, name, server)),
+      ),
+    updateCatchUpProgress: (update) =>
+      updateTestSettings((currentSettings) =>
+        Effect.succeed(withCatchUpProgress(currentSettings, update)),
       ),
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
@@ -819,6 +838,8 @@ const ATOMIC_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "sourceControlWriterModelSelection",
   "reviewGuideModelSelection",
   "textGenerationModelSelection",
+  "collaborationCodexModelSelection",
+  "collaborationClaudeModelSelection",
   "fallbackModelSelection",
   "pullRequestMergeMethod",
   // Empty by default, these hold one whole value, which a managed policy can default.
@@ -1763,6 +1784,10 @@ const make = Effect.gen(function* () {
     updateProjectMcpServer: (projectId, name, server) =>
       updateAndPersistSettings({}, (current) =>
         Effect.succeed(setProjectMcpServer(current, projectId, name, server)),
+      ),
+    updateCatchUpProgress: (update) =>
+      updateAndPersistSettings({}, (current) =>
+        Effect.succeed(withCatchUpProgress(current, update)),
       ),
     withSettingsSnapshot,
     get streamChanges() {

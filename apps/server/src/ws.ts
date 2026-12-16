@@ -235,6 +235,11 @@ import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as NpmRelease from "./cloud/npmRelease.ts";
+import * as CatchUpService from "./catchUp/CatchUpService.ts";
+import * as SlackGateway from "./catchUp/SlackGateway.ts";
+import * as MyWorkService from "./myWork/MyWorkService.ts";
+import * as ReviewFactory from "./myWork/ReviewFactory.ts";
+import * as TwgCli from "./myWork/TwgCli.ts";
 import * as RelayTracing from "./cloud/relayTracing.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -2022,6 +2027,7 @@ export const layerWsRpc = (
   Layer.effectContext(
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
+      const reviewFactory = yield* ReviewFactory.ReviewFactory;
       const sql = yield* SqlClient.SqlClient;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const intakeContext = yield* Effect.context<
@@ -2142,6 +2148,8 @@ export const layerWsRpc = (
       const providerInstallation = yield* ProviderInstallation.ProviderInstallation;
       const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
       const npmRelease = yield* NpmRelease.NpmRelease;
+      const myWork = yield* MyWorkService.MyWorkService;
+      const catchUp = yield* CatchUpService.CatchUpService;
       const config = yield* ServerConfig.ServerConfig;
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
@@ -3029,6 +3037,9 @@ export const layerWsRpc = (
                                 ...(input.initialMessage.context === undefined
                                   ? {}
                                   : { context: input.initialMessage.context }),
+                                ...(input.initialMessage.collaboration === true
+                                  ? { collaboration: true }
+                                  : {}),
                               },
                             }),
                         createdBy: "user",
@@ -3581,6 +3592,15 @@ export const layerWsRpc = (
         [WS_METHODS.providerInstallRemove]: (input) => providerInstallation.remove(input),
         [WS_METHODS.serverUpdateServer]: (input) => serverSelfUpdate.update(input),
         [WS_METHODS.serverGetNpmRelease]: (input) => npmRelease.get(input),
+        [WS_METHODS.reviewFactoryView]: (input) => reviewFactory.view(currentSession, input),
+        [WS_METHODS.reviewFactoryReveal]: (input) => reviewFactory.reveal(currentSession, input),
+        [WS_METHODS.reviewFactoryCommand]: (input) => reviewFactory.command(currentSession, input),
+        [WS_METHODS.myWorkGet]: (input) => myWork.get(input),
+        [WS_METHODS.myWorkStartReview]: (input) => myWork.startReview(input),
+        [WS_METHODS.myWorkGetReview]: (input) => myWork.getReview(input),
+        [WS_METHODS.catchUpGet]: () => catchUp.get,
+        [WS_METHODS.catchUpStart]: (input) => catchUp.start(input),
+        [WS_METHODS.catchUpGetRun]: (input) => catchUp.getRun(input),
         [WS_METHODS.serverUpdateServerWithProgress]: (input) =>
           ServerSelfUpdate.updateProgressStream(serverSelfUpdate, input),
         [WS_METHODS.serverCommitDesktopUpdate]: (input) =>
@@ -4717,7 +4737,7 @@ export const layerWsRpc = (
         yield* OtherWsRpcGroup.toHandlers(otherHandlers),
       );
     }),
-  );
+  ).pipe(Layer.provide(ReviewFactory.layer));
 
 // Default socket-level Defect frames end every pending client request.
 export const WS_RPC_SERVER_OPTIONS = {
@@ -4731,6 +4751,10 @@ export const layer = Layer.unwrap(
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
     const npmRelease = yield* NpmRelease.NpmRelease;
+    // One instance for the server's life, so every client shares the one-minute cache.
+    const myWork = yield* MyWorkService.MyWorkService;
+    // One instance for the server's life: it owns the queue of collections and knows which run.
+    const catchUp = yield* CatchUpService.CatchUpService;
     const pullRequests = yield* PullRequestService.PullRequestService;
     const issues = yield* IssueService.IssueService;
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
@@ -4840,6 +4864,10 @@ export const layer = Layer.unwrap(
                 ),
               ),
               Layer.provide(Layer.succeed(NpmRelease.NpmRelease, npmRelease)),
+              Layer.provide([
+                Layer.succeed(MyWorkService.MyWorkService, myWork),
+                Layer.succeed(CatchUpService.CatchUpService, catchUp),
+              ]),
               Layer.provide(Layer.succeed(ServerSelfUpdate.ServerSelfUpdate, serverSelfUpdate)),
               // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
               Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
@@ -4914,4 +4942,8 @@ export const layer = Layer.unwrap(
       ),
     );
   }),
-).pipe(Layer.provide(NpmRelease.layer));
+).pipe(
+  Layer.provide(NpmRelease.layer),
+  Layer.provide(MyWorkService.layer.pipe(Layer.provide(TwgCli.layer))),
+  Layer.provide(CatchUpService.layer.pipe(Layer.provide([TwgCli.layer, SlackGateway.layer]))),
+);

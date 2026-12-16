@@ -1,4 +1,5 @@
 import {
+  catchUpThreadId,
   EnvironmentId,
   ProjectId,
   RunId,
@@ -19,7 +20,7 @@ import { presentThreadShell } from "./models.ts";
 import { applyShellStreamEvent } from "./shellReducer.ts";
 import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
 import { isThreadWorking } from "./threadInbox.ts";
-import { filterVisibleThreadListThreads } from "./threadList.ts";
+import { filterVisibleThreadListThreads, partitionThreadList } from "./threadList.ts";
 import { resolveThreadListStatus } from "./threadStatus.ts";
 import { childThreadInputsTitle, createEnvironmentThreadShellAtoms } from "./threadShell.ts";
 
@@ -907,6 +908,39 @@ describe("v2 thread shell lists", () => {
 });
 
 describe("filterVisibleThreadListThreads", () => {
+  it("keeps running and past catch-ups available to History but out of sidebar rows and search", () => {
+    const { registry, snapshotAtom, threads } = makeHarness();
+    const timeWindow = { from: 1765404000, to: 1765462200 };
+    const past = catchUpThreadId({ ...timeWindow, requestId: "request-1" });
+    const running = catchUpThreadId({ ...timeWindow, requestId: "request-2" });
+    const chat = { ...v2ThreadShell, title: "Catch-up 2026-12-10" };
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        chat,
+        { ...chat, id: past, status: "completed" },
+        {
+          ...chat,
+          id: running,
+          title: "Renamed report",
+          status: "running",
+          activeRunId: RunId.make("run-2"),
+        },
+      ],
+    });
+
+    const shells = registry.get(threads.quietThreadShellsAtom);
+    const sidebar = partitionThreadList({
+      threads: shells,
+      now: DateTime.formatIso(v2Now),
+      workingShelfEnabled: true,
+    });
+    expect(sidebar.visibleThreads.map((thread) => thread.id)).toEqual([chat.id]);
+    expect(sidebar.searchableThreads.map((thread) => thread.id)).toEqual([chat.id]);
+    expect(shells.map((thread) => thread.id)).toEqual(expect.arrayContaining([past, running]));
+    expect(registry.get(threads.threadShellAtom({ environmentId, threadId: past }))?.id).toBe(past);
+  });
+
   it("lists a moved thread once, where it continues", () => {
     const here = EnvironmentId.make("environment-here");
     const there = EnvironmentId.make("environment-there");

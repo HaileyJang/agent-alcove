@@ -31,7 +31,11 @@ import type {
   ServerProviderModel,
   ServerProviderSkill,
 } from "@t3tools/contracts";
-import { PREFERRED_DEFAULT_CODEX_MODELS, ServerSettingsError } from "@t3tools/contracts";
+import {
+  CATCH_UP_SLACK_CREDENTIAL_VARIABLE,
+  PREFERRED_DEFAULT_CODEX_MODELS,
+  ServerSettingsError,
+} from "@t3tools/contracts";
 
 import { codexModelFamily, createModelCapabilities } from "@t3tools/shared/model";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
@@ -604,12 +608,17 @@ const requestCodexChatGptModels = Effect.fn("requestCodexChatGptModels")(functio
   );
 });
 
-/** Set originator at spawn; the pre-initialize refresh otherwise overwrites shared cache with plain-CLI models. */
+/**
+ * Set originator at spawn; the pre-initialize refresh otherwise overwrites shared cache with
+ * plain-CLI models. One app-server serves read-only threads too, so the host's Slack credential
+ * is set to undefined: that also removes it from a spawn that extends the server's environment.
+ */
 export const codexAppServerEnvironment = (
   environment: NodeJS.ProcessEnv | undefined,
 ): NodeJS.ProcessEnv => ({
   CODEX_INTERNAL_ORIGINATOR_OVERRIDE: CODEX_CLIENT_NAME,
   ...environment,
+  [CATCH_UP_SLACK_CREDENTIAL_VARIABLE]: undefined,
 });
 
 export function buildCodexInitializeParams(): CodexSchema.V1InitializeParams {
@@ -867,6 +876,66 @@ export const probeCodexCliVersion = Effect.fn("probeCodexCliVersion")(
   Effect.map(Option.getOrNull),
   Effect.catch((cause) =>
     Effect.logDebug("Codex --version fallback failed.", { cause }).pipe(Effect.as(null)),
+  ),
+);
+
+const decodeCodexMcpList = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Array(Schema.Struct({ name: Schema.String, enabled: Schema.Boolean })),
+  ),
+);
+
+/**
+ * Whether Codex refuses an MCP server of this name and URL, as a managed allowlist does. A thread
+ * drops such a server without a notice; `mcp list` applies the same rules and says so. `null`
+ * means Codex gave no answer.
+ */
+export const probeCodexMcpServerRefused = Effect.fn("probeCodexMcpServerRefused")(
+  function* (input: {
+    readonly binaryPath: string;
+    readonly homePath?: string | undefined;
+    readonly cwd: string;
+    readonly environment?: NodeJS.ProcessEnv | undefined;
+    readonly name: string;
+    readonly url: string;
+  }) {
+    const environment = yield* codexProcessEnvironment(input);
+    const args = [
+      "-c",
+      `mcp_servers.${input.name}={url=${quotePath(input.url)}}`,
+      "mcp",
+      "list",
+      "--json",
+    ];
+    const spawnCommand = yield* resolveSpawnCommand(input.binaryPath, args, {
+      env: environment,
+      extendEnv: true,
+    });
+    const result = yield* spawnAndCollect(
+      input.binaryPath,
+      ChildProcess.make(spawnCommand.command, spawnCommand.args, {
+        cwd: input.cwd,
+        env: environment,
+        extendEnv: true,
+        forceKillAfter: CODEX_APP_SERVER_PROBE_FORCE_KILL_AFTER,
+        shell: spawnCommand.shell,
+      }),
+    );
+    if (result.code !== 0) return null;
+    return Option.match(decodeCodexMcpList(result.stdout), {
+      onNone: () => null,
+      onSome: (servers) => servers.some((server) => server.name === input.name && !server.enabled),
+    });
+  },
+  (effect, input) =>
+    effect.pipe(
+      Effect.timeoutOption(
+        resolveProviderProbeTimeoutMs("codex", DEFAULT_TIMEOUT_MS, input.environment),
+      ),
+    ),
+  Effect.map(Option.getOrNull),
+  Effect.catch((cause) =>
+    Effect.logDebug("Codex MCP allowlist probe failed.", { cause }).pipe(Effect.as(null)),
   ),
 );
 

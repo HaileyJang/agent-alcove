@@ -258,6 +258,43 @@ describe("wordsHast", () => {
     ).toBe('<p dir="ltr">a b c </p>\n<pre><code class="language-text">A\n</code></pre>');
   });
 
+  it("keeps a citation in inert Markdown as a link to the address indexed for it", () => {
+    const thread = "https://acme.slack.com/archives/C0123456789/p1700000000000100";
+    const html = wordsHtml(
+      [
+        "| Ticket | Where |",
+        "| - | - |",
+        "| HELP-1 | [thread](#cite-s1) |",
+        "",
+        "[unknown](#cite-nope) [inherited](#cite-constructor) [elsewhere](#cite-elsewhere)",
+        "[plain](#cite-plain) [signed in](#cite-user)",
+        "",
+        "![shot](https://acme.slack.com/i.png) and [site](https://acme.slack.com/x).",
+      ].join("\n"),
+      {
+        extensions: {
+          inert: true,
+          citations: {
+            urls: {
+              s1: thread,
+              elsewhere: "https://attacker.example/archives/C0123456789",
+              plain: "http://acme.slack.com/archives/C0123456789",
+              user: "https://kim:secret@acme.slack.com/archives/C0123456789",
+            },
+            origins: ["https://acme.slack.com"],
+          },
+        },
+      },
+    );
+    expect(html).toContain(
+      `<td><a href="${thread}" target="_blank" rel="noopener noreferrer" data-citation="">thread</a></td>`,
+    );
+    expect(html.match(/<a\b/g)).toHaveLength(1);
+    expect(html).toContain("unknown inherited elsewhere\nplain signed in");
+    expect(html).toContain("shot and site.");
+    expect(html).not.toMatch(/<img|attacker\.example|kim:secret|acme\.slack\.com\/(?:x|i\.png)/);
+  });
+
   it("links a change request's references and resolves its root-relative media", () => {
     const autolinks = (text: string) =>
       [...text.matchAll(/#(\d+)/g)].map((match) => ({

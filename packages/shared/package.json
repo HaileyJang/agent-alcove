@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./myWorkExclusions": "./src/myWorkExclusions.ts",
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": {
       "types": "./src/formatBytes.ts",
@@ -467,6 +468,18 @@
     "./devHome": {
       "types": "./src/devHome.ts",
       "import": "./src/devHome.ts"
+    },
+    "./collaboration": {
+      "types": "./src/collaboration.ts",
+      "import": "./src/collaboration.ts"
+    },
+    "./forkHome": {
+      "types": "./src/forkHome.ts",
+      "import": "./src/forkHome.ts"
+    },
+    "./forkIdentity": {
+      "types": "./src/forkIdentity.ts",
+      "import": "./src/forkIdentity.ts"
     },
     "./devProxy": {
       "types": "./src/devProxy.ts",

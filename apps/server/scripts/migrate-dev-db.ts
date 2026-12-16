@@ -7,6 +7,12 @@ import * as NodeOS from "node:os";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
+import {
+  checkForkHome,
+  claimForkHome,
+  FORK_HOME_DIRECTORY_NAME,
+  upstreamHomePath,
+} from "@t3tools/shared/forkHome";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -37,7 +43,7 @@ export class MigrateDevDbSharedHomeError extends Schema.TaggedError<MigrateDevDb
   {},
 ) {
   override get message(): string {
-    return "Refusing to rebuild the shared ~/.t3 database. Use an isolated --base-dir.";
+    return "Refusing to rebuild a live database (Agent Alcove's ~/.agent-alcove or T3 Code's ~/.t3). Use an isolated --base-dir.";
   }
 }
 
@@ -130,6 +136,8 @@ export interface RunMigrateDevDbInput {
 export interface RunMigrateDevDbOptions {
   /** Test override for the directory writes must never target. */
   readonly sharedHome?: string | undefined;
+  /** Test override for the home directory that T3 Code's own data directory is found in. */
+  readonly homeDirectory?: string | undefined;
 }
 
 interface KeptProject {
@@ -404,16 +412,23 @@ export const dropResumableFamilies = Effect.fn("dropResumableDevDbFamilies")(fun
       Effect.map((info) => Option.map(info.ino, (ino) => `${info.dev}:${ino}`)),
       Effect.orElseSucceed(() => Option.none<string>()),
     );
-  const sharedHome = path.resolve(options.sharedHome ?? path.join(NodeOS.homedir(), ".t3"));
-  const liveDatabase = path.join(sharedHome, "userdata", "statev2.sqlite");
-  const [target, live] = yield* Effect.all([resolve(databasePath), resolve(liveDatabase)]);
+  const homeDirectory = options.homeDirectory ?? NodeOS.homedir();
+  const sharedHome = path.resolve(
+    options.sharedHome ?? path.join(homeDirectory, FORK_HOME_DIRECTORY_NAME),
+  );
+  // Two live databases are off limits: Agent Alcove's own, and T3 Code's.
+  const liveDatabases = [sharedHome, upstreamHomePath(homeDirectory)].map((home) =>
+    path.join(home, "userdata", "statev2.sqlite"),
+  );
+  const target = yield* resolve(databasePath);
+  const lives = yield* Effect.forEach(liveDatabases, resolve);
   const targetIdentity = yield* identity(target);
   const liveIdentities = yield* Effect.forEach(
-    [liveDatabase, `${liveDatabase}-wal`, `${liveDatabase}-shm`],
+    liveDatabases.flatMap((live) => [live, `${live}-wal`, `${live}-shm`]),
     identity,
   );
   if (
-    comparable(target) === comparable(live) ||
+    lives.some((live) => comparable(target) === comparable(live)) ||
     (Option.isSome(targetIdentity) &&
       liveIdentities.some(
         (candidate) => Option.isSome(candidate) && candidate.value === targetIdentity.value,
@@ -421,6 +436,11 @@ export const dropResumableFamilies = Effect.fn("dropResumableDevDbFamilies")(fun
   ) {
     return yield* new MigrateDevDbSharedHomeError();
   }
+  // Any other database in T3 Code's home, or in a home Agent Alcove did not create, is refused
+  // here, before SQLite opens it.
+  yield* Effect.sync(() =>
+    checkForkHome({ homeDirectory, baseDir: path.dirname(path.dirname(target)) }),
+  );
   // Beside the real file, where a running server keeps its runtime state.
   yield* ensureNotInUse(target);
   return yield* Effect.gen(function* () {
@@ -631,7 +651,9 @@ export const runMigrateDevDb = Effect.fn("runMigrateDevDb")(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
-  const sharedHome = path.resolve(options.sharedHome ?? path.join(NodeOS.homedir(), ".t3"));
+  const sharedHome = path.resolve(
+    options.sharedHome ?? path.join(NodeOS.homedir(), FORK_HOME_DIRECTORY_NAME),
+  );
   const sourcePath = path.resolve(
     input.source ?? path.join(sharedHome, "userdata", "statev2.sqlite"),
   );
@@ -671,6 +693,11 @@ export const runMigrateDevDb = Effect.fn("runMigrateDevDb")(function* (
     }
   }
 
+  // Before the first write: the destination must be Agent Alcove's own, and its marker lets the
+  // server accept the home this seeds.
+  yield* Effect.sync(() =>
+    claimForkHome({ homeDirectory: options.homeDirectory ?? NodeOS.homedir(), baseDir }),
+  );
   yield* fs.makeDirectory(stateDir, { recursive: true });
   // Held until the seed exits so a second seed cannot delete this one's snapshot or destination.
   const seedLock = yield* Effect.acquireRelease(
@@ -794,7 +821,7 @@ export const migrateDevDbCommand = Command.make(
     ),
     source: Flag.String("source").pipe(
       Flag.optional,
-      Flag.withDescription("Source database. Defaults to ~/.t3/userdata/statev2.sqlite."),
+      Flag.withDescription("Source database. Defaults to ~/.agent-alcove/userdata/statev2.sqlite."),
     ),
     dropResumable: Flag.String("drop-resumable").pipe(
       Flag.optional,
@@ -832,7 +859,7 @@ export const migrateDevDbCommand = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Rebuild the worktree dev database from a pruned snapshot of the real ~/.t3 data, then run migrations.",
+    "Rebuild the worktree dev database from a pruned snapshot of the real ~/.agent-alcove data, then run migrations.",
   ),
 );
 

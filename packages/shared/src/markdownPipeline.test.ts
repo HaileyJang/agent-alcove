@@ -10,8 +10,38 @@ import {
   CHAT_MARKDOWN_REMARK_PLUGINS,
   CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS,
   CHAT_USER_MARKDOWN_REMARK_PLUGINS,
+  chatMarkdownSections,
+  chatMarkdownSoleCodeBlock,
   remarkAssistantInsights,
 } from "./markdownPipeline.ts";
+
+it("lists a reply's sections as the renderer draws them", () => {
+  const reply = [
+    "# Title",
+    "## First **part** (2)",
+    "text",
+    "### Lower",
+    "```\n## In code\n```",
+    "> ## In a quote",
+    "<div>\n## In an HTML block\n</div>",
+    "<h2>Raw</h2>",
+    "## `Second` part",
+  ].join("\n\n");
+  expect(chatMarkdownSections(reply)).toEqual(["First part (2)", "Second part"]);
+  expect(chatMarkdownSections("no headings")).toEqual([]);
+});
+
+it("reads the body of a reply that is one code block and nothing else", () => {
+  expect(chatMarkdownSoleCodeBlock("```markdown\n## A\n\ntext\n```\n")).toBe("## A\n\ntext");
+  expect(chatMarkdownSoleCodeBlock("~~~\n## A\n~~~")).toBe("## A");
+  // A longer outer fence holds a code block of its own.
+  expect(chatMarkdownSoleCodeBlock("````\n## A\n```\ncode\n```\n````")).toBe(
+    "## A\n```\ncode\n```",
+  );
+  for (const other of ["## A", "Intro\n\n```\n## A\n```", "```\na\n```\n\n```\nb\n```", ""]) {
+    expect(chatMarkdownSoleCodeBlock(other)).toBeNull();
+  }
+});
 
 it.each([["default", CHAT_MARKDOWN_REMARK_PLUGINS]] as const)(
   "preserves bare URL boundaries (%s)",

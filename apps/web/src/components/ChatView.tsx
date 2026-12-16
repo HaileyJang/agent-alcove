@@ -62,10 +62,7 @@ import {
   hasAnyThreadSubagents,
   partitionProjectionSubagents,
 } from "@t3tools/client-runtime/state/thread-subagents";
-import {
-  deriveProactiveSubagentsKey,
-  hasActiveFamilySubagents,
-} from "./chat/threadSubagentsPanel.logic";
+import { hasActiveFamilySubagents } from "./chat/threadSubagentsPanel.logic";
 import { subagentRequest } from "@t3tools/client-runtime/state/threads";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
@@ -134,6 +131,7 @@ import {
 } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
   getUserQueuedThreadRuns,
+  resolveActiveThreadRun,
   threadCanSteer,
   threadSupportsProviderHandoff,
 } from "@t3tools/client-runtime/state/thread-workflows";
@@ -362,6 +360,8 @@ import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
+import { SpawnedSessionDock } from "./chat/SpawnedSessionDock";
+import { isMinimizableSpawnedThread } from "./chat/spawnedSessionDock.logic";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
@@ -1188,6 +1188,21 @@ export default function ChatView(props: ChatViewProps) {
           threadId: parentSubagentThreadRef.threadId,
           title: parentSubagentThread?.title ?? gt`Parent thread`,
         };
+  // Offered only where the parent can open: Minimize must land somewhere.
+  const canMinimizeToParent =
+    !embedded &&
+    parentSubagentThreadRef !== null &&
+    parentThreadLink?.open !== undefined &&
+    isMinimizableSpawnedThread(activeThread);
+  const minimizeToParent = () => {
+    if (parentSubagentThreadRef === null || !activeThread) return;
+    // A tab the parent's panel still holds for this thread would reopen it; it returns minimized.
+    useRightPanelStore
+      .getState()
+      .closeSurface(parentSubagentThreadRef, `thread:${activeThread.id}`);
+    parentThreadLink?.open?.();
+  };
+  const minimizeToParentStable = useStableCallback(minimizeToParent);
   const { threadError, sessionDismissal: threadErrorSessionDismissal } = resolveThreadErrorBanner({
     isServerThread,
     localServerError,
@@ -2386,14 +2401,6 @@ export default function ChatView(props: ChatViewProps) {
         : hasActiveSubagents
           ? ("running" as const)
           : null;
-  const proactiveSubagents =
-    isServerThread && !embedded
-      ? deriveProactiveSubagentsKey({
-          subagents: projectedSubagents,
-          childSubagentShells,
-          reopenedRemoteTaskIds: reopenedRemoteTasks,
-        })
-      : { key: null, activeKey: null };
   // The thread's own change request, placed against the project it belongs to. Without a
   // project there is nothing to resolve it against, so the caller falls back to the browser.
   const activeProjectRepository = sourceControlClients.repositorySelector(
@@ -2437,8 +2444,6 @@ export default function ChatView(props: ChatViewProps) {
     supportsPullRequests,
     pullRequestsSurfaceAvailable,
     visiblePullRequestCount,
-    subagentsKey: proactiveSubagents.key,
-    activeSubagentsKey: proactiveSubagents.activeKey,
     hasActiveSubagents,
     onDiffPanelOpen,
   });
@@ -3481,6 +3486,8 @@ export default function ChatView(props: ChatViewProps) {
     panelAnimationDurationMs,
     keepFullHistory,
     freshSessionAvailable: freshSessionCommandAvailable,
+    activeRunCollaborates:
+      serverProjection !== null && resolveActiveThreadRun(serverProjection)?.collaboration === true,
     resumeCompactionTokens,
     usageLimitsKey,
     usageLimitsOffered,
@@ -4008,6 +4015,7 @@ export default function ChatView(props: ChatViewProps) {
                 ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
                 : {})}
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
+              {...(canMinimizeToParent ? { onMinimize: minimizeToParentStable } : {})}
             />
           </header>
         )}
@@ -4237,6 +4245,14 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                    {subagentsOwnerRef !== null ? (
+                      <SpawnedSessionDock
+                        threadRef={subagentsOwnerRef}
+                        shells={rawChildSubagentShells}
+                        reopenedRemoteTaskIds={reopenedRemoteTasks}
+                        onOpenRoster={addSubagentsSurfaceStable}
+                      />
+                    ) : null}
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
@@ -4342,6 +4358,9 @@ export default function ChatView(props: ChatViewProps) {
                                 sideChatDisabledReason={sideChatDisabledReason}
                                 onFreshSession={
                                   freshSessionCommandAvailable ? armFreshSessionStable : undefined
+                                }
+                                collaborationSupported={
+                                  serverConfig?.environment.capabilities.collaboration === true
                                 }
                                 onUsageLimitsCommand={
                                   usageLimitsOffered &&

@@ -561,6 +561,33 @@ describe("composerDraftStore context persistence", () => {
     }
   });
 
+  it("keeps Collaboration on for its own thread through a send and a reload", () => {
+    const otherRef = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("collaboration-other"));
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(otherRef, "ordinary draft");
+    store.setCollaboration(threadRef, true);
+    store.setPrompt(threadRef, "sent message");
+    store.clearComposerContent(threadRef);
+    const merge = useComposerDraftStore.persist.getOptions().merge!;
+    const reloaded = merge(
+      JSON.parse(
+        JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+      ),
+      useComposerDraftStore.getInitialState(),
+    );
+    expect(reloaded.draftsByThreadKey[scopedThreadKey(threadRef)]).toMatchObject({
+      prompt: "",
+      collaboration: true,
+    });
+    expect(reloaded.draftsByThreadKey[scopedThreadKey(otherRef)]?.collaboration).toBeUndefined();
+
+    // Off is the absence of the flag, so an otherwise empty draft goes away with it.
+    store.setCollaboration(threadRef, false);
+    expect(
+      useComposerDraftStore.getState().draftsByThreadKey[scopedThreadKey(threadRef)],
+    ).toBeUndefined();
+  });
+
   // regression: #35010 typing a draft in one tab erased drafts another tab saved after it loaded
   it("keeps a draft another tab saved after this tab loaded", async () => {
     const sharedStorage = createMemoryStorage();

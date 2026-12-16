@@ -1,3 +1,9 @@
+import {
+  checkForkHome,
+  FORK_HOME_ENVIRONMENT_VARIABLE,
+  type ForkHomeRefusedError,
+  isForkHomeRefusedError,
+} from "@t3tools/shared/forkHome";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -48,12 +54,35 @@ const decodeEarlyDesktopSettingsJson = Schema.decodeSync(EarlyDesktopSettingsJso
 const isDevelopmentEnvironment = (env: NodeJS.ProcessEnv): boolean =>
   trimNonEmpty(env.VITE_DEV_SERVER_URL) !== null;
 
+/**
+ * The refusal for a data directory that belongs to T3 Code, or null. Runs before the app starts,
+ * so nothing has been read from or written to that directory yet.
+ */
+export function resolveEarlyHomeRefusal(input: {
+  readonly env: NodeJS.ProcessEnv;
+  readonly homeDirectory: string;
+  readonly joinPath: JoinPath;
+}): ForkHomeRefusedError | null {
+  const baseDir = resolveDesktopBaseDir({
+    homeDirectory: input.homeDirectory,
+    joinPath: input.joinPath,
+    t3Home: Option.fromUndefinedOr(input.env[FORK_HOME_ENVIRONMENT_VARIABLE]),
+  });
+  try {
+    checkForkHome({ homeDirectory: input.homeDirectory, baseDir });
+    return null;
+  } catch (error) {
+    if (isForkHomeRefusedError(error)) return error;
+    throw error;
+  }
+}
+
 function resolveEarlyDesktopSettingsPath(input: {
   readonly env: NodeJS.ProcessEnv;
   readonly homeDirectory: string;
   readonly joinPath: JoinPath;
 }): string {
-  const t3Home = Option.fromUndefinedOr(input.env.T3CODE_HOME);
+  const t3Home = Option.fromUndefinedOr(input.env[FORK_HOME_ENVIRONMENT_VARIABLE]);
   const baseDir = resolveDesktopBaseDir({
     homeDirectory: input.homeDirectory,
     joinPath: input.joinPath,

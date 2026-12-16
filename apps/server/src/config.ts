@@ -9,6 +9,12 @@ import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import type { OtlpEndpointSource } from "@t3tools/contracts";
+import {
+  checkForkHome,
+  FORK_HOME_MARKER_FILE_NAME,
+  FORK_HOME_MARKER_TEXT,
+} from "@t3tools/shared/forkHome";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { sweepStalePendingAttachments } from "./attachmentStore.ts";
 import { markNoCopyOnWrite } from "./noCopyOnWrite.ts";
 import {
@@ -186,7 +192,24 @@ export const deriveServerPaths = Effect.fn(function* (
 export const ensureServerDirectories = Effect.fn(function* (derivedPaths: ServerDerivedPaths) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const homeDirectory = yield* HostProcess.HomeDirectory;
 
+  // First: nothing may be created in a directory that is not Agent Alcove's own. The check reads
+  // the real disk; the mark is written through the file system service, which a test may replace.
+  const baseDir = path.dirname(derivedPaths.stateDir);
+  yield* Effect.sync(() => checkForkHome({ homeDirectory, baseDir }));
+  yield* fs.makeDirectory(baseDir, { recursive: true });
+  // Exclusive create: a mark that is a link, even to a missing file, is never written through.
+  yield* fs
+    .writeFileString(path.join(baseDir, FORK_HOME_MARKER_FILE_NAME), FORK_HOME_MARKER_TEXT, {
+      flag: "wx",
+    })
+    .pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "AlreadyExists",
+        () => Effect.void,
+      ),
+    );
   yield* fs.makeDirectory(derivedPaths.stateDir, { recursive: true });
   // Only before the database exists: a No_COW WAL beside an existing copy-on-write database
   // could not be reflinked into one backup folder with it. When unsure, leave the folder as is.

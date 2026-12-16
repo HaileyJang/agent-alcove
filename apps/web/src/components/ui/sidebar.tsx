@@ -861,10 +861,18 @@ function SidebarGroup({ className, ...props }: React.ComponentProps<"div">) {
   );
 }
 
-function SidebarMenu({ className, ...props }: React.ComponentProps<"ul">) {
+function SidebarMenu({
+  className,
+  orientation = "vertical",
+  ...props
+}: React.ComponentProps<"ul"> & { orientation?: "vertical" | "horizontal" }) {
   return (
     <ul
-      className={cn("flex w-full min-w-0 flex-col gap-1", className)}
+      className={cn(
+        "flex w-full min-w-0 gap-1",
+        orientation === "horizontal" ? "flex-wrap items-center gap-x-0.5" : "flex-col",
+        className,
+      )}
       data-sidebar="menu"
       data-slot="sidebar-menu"
       {...props}

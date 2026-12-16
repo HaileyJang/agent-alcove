@@ -298,6 +298,86 @@ describe("CodexAdapterV2 runtime policy", () => {
   );
 });
 
+describe("CodexAdapterV2 read-only thread isolation", () => {
+  const features = {
+    "features.apps": false,
+    "features.browser_use": false,
+    "features.in_app_browser": false,
+  } as const;
+
+  it("reads the servers and plugins an override can name out of a config answer", () => {
+    assert.deepEqual(
+      CodexAdapterV2.codexOverridableKeys({ linear: {}, "dotted.name": {}, "git hub": null }),
+      ["linear", "git hub"],
+    );
+    for (const value of [null, undefined, "linear", 3]) {
+      assert.deepEqual(CodexAdapterV2.codexOverridableKeys(value), []);
+    }
+    assert.deepEqual(
+      CodexAdapterV2.codexToolIsolationFromConfig({
+        config: {
+          mcp_servers: { linear: { url: "https://x" }, "t3-code": {}, "dotted.name": {} },
+          plugins: { "github@openai-curated": { enabled: true }, "v1.2@market": {} },
+        },
+        origins: {},
+      }),
+      { servers: ["linear", "t3-code"], plugins: ["github@openai-curated"] },
+    );
+    for (const answer of [null, "config", {}, { config: null }, { config: { plugins: "x" } }]) {
+      assert.deepEqual(CodexAdapterV2.codexToolIsolationFromConfig(answer), {
+        servers: [],
+        plugins: [],
+      });
+    }
+  });
+
+  it("switches off every server but T3's, every plugin, and the connector and browser features", () => {
+    assert.deepEqual(
+      CodexAdapterV2.codexIsolationConfig({
+        servers: ["linear", "t3-code", "t3-code-direct", "envprobe"],
+        plugins: ["github@openai-curated"],
+      }),
+      {
+        "mcp_servers.linear.enabled": false,
+        "mcp_servers.envprobe.enabled": false,
+        "plugins.github@openai-curated.enabled": false,
+        ...features,
+      },
+    );
+    // An unread config still switches the features off.
+    assert.deepEqual(CodexAdapterV2.codexIsolationConfig({ servers: [], plugins: [] }), features);
+  });
+
+  it("counts every server that is not switched off, and an unreadable answer as one", () => {
+    assert.deepEqual(
+      CodexAdapterV2.codexLoadedMcpServers({
+        data: [
+          { name: "t3-code", runtimeStatus: "connected" },
+          { name: "linear", runtimeStatus: "disabled" },
+          { name: "github", runtimeStatus: "authenticationRequired" },
+          { name: "no-status" },
+          { runtimeStatus: "disabled" },
+          null,
+        ],
+        nextCursor: "page-2",
+      }),
+      { loaded: ["t3-code", "github", "no-status", "unknown", "unknown"], nextCursor: "page-2" },
+    );
+    for (const nextCursor of [null, "", 2]) {
+      assert.deepEqual(CodexAdapterV2.codexLoadedMcpServers({ data: [], nextCursor }), {
+        loaded: [],
+        nextCursor: undefined,
+      });
+    }
+    for (const page of [null, "data", {}, { data: { name: "linear" } }]) {
+      assert.deepEqual(CodexAdapterV2.codexLoadedMcpServers(page), {
+        loaded: ["unknown"],
+        nextCursor: undefined,
+      });
+    }
+  });
+});
+
 describe("CodexAdapterV2 native protocol logging", () => {
   it.effect("logs decoded app-server frames once with credentials redacted", () =>
     Effect.gen(function* () {
@@ -626,6 +706,7 @@ function makeCodexTestTurnInput(input: {
   readonly now: DateTime.Utc;
   readonly attemptId: RunAttemptId;
   readonly text: string;
+  readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
 }): ProviderAdapter.ProviderAdapterV2TurnInput {
   return {
     appThread: makeCodexTestAppThread(input),
@@ -644,7 +725,7 @@ function makeCodexTestTurnInput(input: {
       attachments: [],
     },
     modelSelection: CODEX_TEST_MODEL_SELECTION,
-    runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+    runtimePolicy: input.runtimePolicy ?? CODEX_TEST_RUNTIME_POLICY,
   };
 }
 
@@ -863,11 +944,14 @@ function withConfigReadBeforeTurnStart(
           namedThreads.add(params.threadId);
           exchanges.push(["thread/name/set", { threadId: params.threadId, name: threadName }, {}]);
         }
-        exchanges.push([
-          "config/read",
-          { cwd: params.cwd, includeLayers: false },
-          { config: {}, origins: {} },
-        ]);
+        // A read-only thread's server check follows that read, so its transcript writes the read.
+        if (previousOutbound?.method !== "mcpServerStatus/list") {
+          exchanges.push([
+            "config/read",
+            { cwd: params.cwd, includeLayers: false },
+            { config: {}, origins: {} },
+          ]);
+        }
       }
       for (const [method, requestParams, response] of exchanges) {
         const id = frame.id + offset;
@@ -927,6 +1011,18 @@ function withReplayRequestId(
   return entry.type !== "runtime_exit" && Predicate.isObject(entry.frame)
     ? { ...entry, frame: { ...entry.frame, id } }
     : entry;
+}
+
+function replayExchange(
+  id: number,
+  method: string,
+  params: unknown,
+  result: unknown,
+): Array<CodexReplay.CodexAppServerReplayEntry> {
+  return [
+    { type: "expect_outbound", label: method, frame: { id, method, params } },
+    { type: "emit_inbound", label: method, frame: { id, result } },
+  ];
 }
 
 describe("CodexAdapterV2 process exit", () => {
@@ -1510,6 +1606,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     promptSuggestions: Effect.Effect<boolean> = Effect.succeed(false),
     onNotification: (method: string) => Effect.Effect<void> = () => Effect.void,
     models?: CodexAdapterV2.CodexAdapterV2Options["models"],
+    mcpServerRefused?: CodexAdapterV2.CodexAppServerClientFactoryShape["mcpServerRefused"],
   ) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -1526,6 +1623,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         beforeEmitInbound === undefined ? {} : { beforeEmitInbound },
       );
       const clientFactory: CodexAdapterV2.CodexAppServerClientFactoryShape = {
+        ...(mcpServerRefused === undefined ? {} : { mcpServerRefused }),
         open: (openInput) =>
           Layer.build(CodexReplay.layerReplayWithDriver(driver)).pipe(
             Effect.mapError(
@@ -2720,89 +2818,387 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
-  it.effect("adds the session MCP server and gives stdio servers the thread id", () =>
+  // A managed Codex allowlist can refuse the direct registration; its tools then stay on the main one.
+  it.effect.each([false, true])(
+    "adds the session MCP server and gives stdio servers the thread id (direct refused: %s)",
+    (directRefused) =>
+      Effect.gen(function* () {
+        const scenario = `launch-mcp-servers-${directRefused}`;
+        yield* (yield* McpProviderSessions.McpProviderSessions).set({
+          environmentId: EnvironmentId.make("environment-codex-mcp"),
+          threadId: ThreadId.make(`thread-${scenario}`),
+          providerSessionId: `provider-session-${scenario}`,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer secret-codex-token",
+          browserToolsAvailable: true,
+        });
+        const requests: Array<unknown> = [];
+        const preamble = codexReplayPreamble({
+          nativeThreadId: "launch-mcp-thread",
+          nativeTurnId: "unused",
+          prompt: "unused",
+        });
+        yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...preamble.slice(0, 3),
+              {
+                type: "expect_outbound",
+                label: "config/read",
+                frame: { id: 2, method: "config/read", params: { includeLayers: false } },
+              },
+              {
+                type: "emit_inbound",
+                label: "config/read",
+                frame: {
+                  id: 2,
+                  result: {
+                    config: {
+                      mcp_servers: {
+                        envprobe: { command: "python3", env: { FOO: "bar" } },
+                        remote: { url: "https://example.com/mcp" },
+                        "dotted.name": { command: "node" },
+                      },
+                    },
+                    origins: {},
+                  },
+                },
+              },
+              ...preamble.slice(3, 5).map((entry) => withReplayRequestId(entry, 3)),
+            ],
+          }),
+          () => Effect.void,
+          (method, params) =>
+            Effect.sync(() => {
+              if (method === "thread/start") requests.push(params);
+            }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          (probe) =>
+            Effect.succeed(
+              directRefused &&
+                probe.name === "t3-code-direct" &&
+                probe.url === "http://127.0.0.1:43123/mcp",
+            ),
+        );
+        const t3Server = {
+          url: "http://127.0.0.1:43123/mcp",
+          tool_timeout_sec: 3_900,
+          http_headers: { Authorization: "Bearer secret-codex-token" },
+        };
+        assert.deepEqual(requests, [
+          {
+            cwd: "/workspace",
+            model: "gpt-5.4",
+            threadSource: "user",
+            config: {
+              "tools.update_plan.enabled": true,
+              mcp_optional_startup_grace_ms: 10_000,
+              "features.concurrent_reasoning_summaries": true,
+              "shell_environment_policy.set.T3CODE_THREAD_ID": `thread-${scenario}`,
+              "mcp_servers.envprobe.env.T3CODE_THREAD_ID": `thread-${scenario}`,
+              ...(directRefused
+                ? { "mcp_servers.t3-code": t3Server }
+                : {
+                    "mcp_servers.t3-code": {
+                      ...t3Server,
+                      disabled_tools: ["t3_thread_wait", "delegate_task"],
+                    },
+                    "mcp_servers.t3-code-direct": {
+                      ...t3Server,
+                      http_headers: { ...t3Server.http_headers, "t3-direct-tools": "1" },
+                      enabled_tools: ["t3_thread_wait", "delegate_task"],
+                      omit_tools_from: ["code_mode", "deferred"],
+                    },
+                  }),
+            },
+          },
+        ]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "starts a read-only thread with Codex's own servers, plugins and connector features off",
+    () =>
+      Effect.gen(function* () {
+        const scenario = "read-only-isolation";
+        yield* (yield* McpProviderSessions.McpProviderSessions).set({
+          environmentId: EnvironmentId.make("environment-codex-read-only"),
+          threadId: ThreadId.make(`thread-${scenario}`),
+          providerSessionId: `provider-session-${scenario}`,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer secret-codex-token",
+          browserToolsAvailable: false,
+          readOnly: true,
+        });
+        const isolation = {
+          "mcp_servers.envprobe.enabled": false,
+          "mcp_servers.remote.enabled": false,
+          "plugins.github@openai-curated.enabled": false,
+          "features.apps": false,
+          "features.browser_use": false,
+          "features.in_app_browser": false,
+          // Its commands get no more of the server's environment than the core variables.
+          "shell_environment_policy.inherit": "core",
+        };
+        const requests: Array<unknown> = [];
+        const preamble = codexReplayPreamble({
+          nativeThreadId: "read-only-thread",
+          nativeTurnId: "unused",
+          prompt: "unused",
+        });
+        // A read-only thread reads the config once more, ahead of the read every thread makes.
+        const configRead = (id: number) =>
+          replayExchange(
+            id,
+            "config/read",
+            { includeLayers: false },
+            {
+              config: {
+                mcp_servers: {
+                  envprobe: { command: "python3", env: { FOO: "bar" } },
+                  remote: { url: "https://example.com/mcp" },
+                  "dotted.name": { command: "node" },
+                },
+                plugins: { "github@openai-curated": { enabled: true } },
+              },
+              origins: {},
+            },
+          );
+        yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...preamble.slice(0, 3),
+              ...configRead(2),
+              ...configRead(3),
+              {
+                type: "expect_outbound",
+                label: "thread/start",
+                frame: {
+                  id: 4,
+                  method: "thread/start",
+                  params: { config: { ...CodexAdapterV2.CODEX_THREAD_CONFIG, ...isolation } },
+                },
+              },
+              withReplayRequestId(preamble[4]!, 4),
+            ],
+          }),
+          () => Effect.void,
+          (method, params) =>
+            Effect.sync(() => {
+              if (method === "thread/start") requests.push(params);
+            }),
+        );
+        const t3Server = {
+          url: "http://127.0.0.1:43123/mcp",
+          tool_timeout_sec: 3_900,
+          http_headers: { Authorization: "Bearer secret-codex-token" },
+        };
+        // No key for `dotted.name`: Codex would split it into a server it does not have.
+        assert.deepEqual(requests, [
+          {
+            cwd: "/workspace",
+            model: "gpt-5.4",
+            threadSource: "user",
+            config: {
+              "tools.update_plan.enabled": true,
+              mcp_optional_startup_grace_ms: 10_000,
+              "features.concurrent_reasoning_summaries": true,
+              "shell_environment_policy.set.T3CODE_THREAD_ID": `thread-${scenario}`,
+              "mcp_servers.envprobe.env.T3CODE_THREAD_ID": `thread-${scenario}`,
+              "mcp_servers.t3-code": {
+                ...t3Server,
+                disabled_tools: ["t3_thread_wait", "delegate_task"],
+              },
+              "mcp_servers.t3-code-direct": {
+                ...t3Server,
+                http_headers: { ...t3Server.http_headers, "t3-direct-tools": "1" },
+                enabled_tools: ["t3_thread_wait", "delegate_task"],
+                omit_tools_from: ["code_mode", "deferred"],
+              },
+              ...isolation,
+            },
+          },
+        ]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  const t3Connected = { name: "t3-code", runtimeStatus: "connected" };
+  it.effect.each([
+    {
+      name: "a read-only thread with another server still connected",
+      readOnly: true,
+      pages: [[t3Connected, { name: "github", runtimeStatus: "connected" }]],
+      starts: false,
+    },
+    {
+      name: "a read-only thread with every other server off, over two pages",
+      readOnly: true,
+      pages: [
+        [t3Connected, { name: "github", runtimeStatus: "disabled" }],
+        [
+          { name: "t3-code-direct", runtimeStatus: "connected" },
+          { name: "linear", runtimeStatus: "disabled" },
+        ],
+      ],
+      starts: true,
+    },
+    { name: "an ordinary thread, which is not checked", readOnly: false, pages: [], starts: true },
+  ])("checks Codex's loaded servers before a turn: $name", ({ readOnly, pages, starts }) =>
     Effect.gen(function* () {
-      const scenario = "launch-mcp-servers";
+      const scenario = `server-check-${readOnly}-${starts}`;
+      const nativeThreadId = `native-${scenario}`;
+      const nativeTurnId = `turn-${scenario}`;
+      const prompt = "Review the diff.";
+      const turnStartParams = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        nativeThreadId,
+        codexInput: [{ type: "text", text: prompt }],
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        hasT3Mcp: true,
+        browserToolsAvailable: false,
+      });
       yield* (yield* McpProviderSessions.McpProviderSessions).set({
-        environmentId: EnvironmentId.make("environment-codex-mcp"),
+        environmentId: EnvironmentId.make("environment-codex-server-check"),
         threadId: ThreadId.make(`thread-${scenario}`),
         providerSessionId: `provider-session-${scenario}`,
         providerInstanceId: ProviderInstanceId.make("codex"),
         endpoint: "http://127.0.0.1:43123/mcp",
         authorizationHeader: "Bearer secret-codex-token",
-        browserToolsAvailable: true,
+        browserToolsAvailable: false,
+        ...(readOnly ? { readOnly } : {}),
       });
-      const requests: Array<unknown> = [];
-      const preamble = codexReplayPreamble({
-        nativeThreadId: "launch-mcp-thread",
-        nativeTurnId: "unused",
-        prompt: "unused",
+      const preamble = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt });
+      const turnStart = (id: number): CodexReplay.CodexAppServerReplayEntry => ({
+        type: "expect_outbound",
+        label: "turn/start",
+        frame: { id, method: "turn/start", params: turnStartParams },
       });
-      yield* makeCodexReplayHarness(
-        makeCodexReplayTranscript({
-          scenario,
-          entries: [
-            ...preamble.slice(0, 3),
-            {
-              type: "expect_outbound",
-              label: "config/read",
-              frame: { id: 2, method: "config/read", params: { includeLayers: false } },
-            },
-            {
-              type: "emit_inbound",
-              label: "config/read",
-              frame: {
-                id: 2,
-                result: {
-                  config: {
-                    mcp_servers: {
-                      envprobe: { command: "python3", env: { FOO: "bar" } },
-                      remote: { url: "https://example.com/mcp" },
-                      "dotted.name": { command: "node" },
-                    },
-                  },
-                  origins: {},
-                },
-              },
-            },
-            ...preamble.slice(3, 5).map((entry) => withReplayRequestId(entry, 3)),
-          ],
-        }),
-        () => Effect.void,
-        (method, params) =>
-          Effect.sync(() => {
-            if (method === "thread/start") requests.push(params);
-          }),
-      );
-      assert.deepEqual(requests, [
-        {
-          cwd: "/workspace",
-          model: "gpt-5.4",
-          threadSource: "user",
-          config: {
-            "tools.update_plan.enabled": true,
-            mcp_optional_startup_grace_ms: 10_000,
-            "features.concurrent_reasoning_summaries": true,
-            "shell_environment_policy.set.T3CODE_THREAD_ID": `thread-${scenario}`,
-            "mcp_servers.envprobe.env.T3CODE_THREAD_ID": `thread-${scenario}`,
-            "mcp_servers.t3-code": {
-              url: "http://127.0.0.1:43123/mcp",
-              tool_timeout_sec: 3_900,
-              http_headers: { Authorization: "Bearer secret-codex-token" },
-              disabled_tools: ["t3_thread_wait", "delegate_task"],
-            },
-            "mcp_servers.t3-code-direct": {
-              url: "http://127.0.0.1:43123/mcp",
-              tool_timeout_sec: 3_900,
-              http_headers: {
-                Authorization: "Bearer secret-codex-token",
-                "t3-direct-tools": "1",
-              },
-              enabled_tools: ["t3_thread_wait", "delegate_task"],
-              omit_tools_from: ["code_mode", "deferred"],
-            },
+      const completed: CodexReplay.CodexAppServerReplayEntry = {
+        type: "emit_inbound",
+        frame: {
+          method: "turn/completed",
+          params: {
+            threadId: nativeThreadId,
+            turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
           },
         },
+      };
+      const configRead = (id: number) =>
+        replayExchange(id, "config/read", { includeLayers: false }, { config: {}, origins: {} });
+      const methods: Array<string> = [];
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario,
+          entries: !readOnly
+            ? [...preamble.slice(0, 5), turnStart(3), ...preamble.slice(6), completed]
+            : [
+                ...preamble.slice(0, 3),
+                ...configRead(2),
+                ...configRead(3),
+                {
+                  type: "expect_outbound",
+                  label: "thread/start",
+                  frame: {
+                    id: 4,
+                    method: "thread/start",
+                    params: {
+                      config: {
+                        ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+                        ...CodexAdapterV2.codexIsolationConfig({ servers: [], plugins: [] }),
+                        "shell_environment_policy.inherit": "core",
+                      },
+                    },
+                  },
+                },
+                withReplayRequestId(preamble[4]!, 4),
+                ...replayExchange(
+                  5,
+                  "thread/name/set",
+                  { threadId: nativeThreadId, name: CODEX_TEST_THREAD_TITLE },
+                  {},
+                ),
+                ...configRead(6),
+                ...configRead(7),
+                ...pages.flatMap((data, page) =>
+                  replayExchange(
+                    8 + page,
+                    "mcpServerStatus/list",
+                    {
+                      threadId: nativeThreadId,
+                      detail: "toolsAndAuthOnly",
+                      ...(page === 0 ? {} : { cursor: `page-${page}` }),
+                    },
+                    { data, nextCursor: page + 1 < pages.length ? `page-${page + 1}` : null },
+                  ),
+                ),
+                ...(starts
+                  ? [
+                      turnStart(8 + pages.length),
+                      withReplayRequestId(preamble[6]!, 8 + pages.length),
+                      preamble[7]!,
+                      completed,
+                    ]
+                  : []),
+              ],
+        }),
+        () => Effect.void,
+        (method) => Effect.sync(() => void methods.push(method)),
+      );
+      const started = yield* harness.runtime
+        .startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(`attempt-${scenario}`),
+            text: prompt,
+          }),
+        )
+        .pipe(Effect.exit);
+      if (starts) {
+        assert.isTrue(Exit.isSuccess(started), String(started));
+        yield* harness.firstTerminal;
+      } else {
+        assert.include(
+          String(started),
+          "Codex still has other tool servers loaded for this thread (github)",
+        );
+      }
+      assert.deepEqual(methods.slice(methods.indexOf("thread/name/set")), [
+        "thread/name/set",
+        ...(readOnly ? ["config/read"] : []),
+        "config/read",
+        ...pages.map(() => "mcpServerStatus/list"),
+        ...(starts ? ["turn/start"] : []),
       ]);
     }).pipe(
       Effect.scoped,
@@ -13134,6 +13530,141 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             [[...manyFiles.map((file) => `add ${file.path}`), "write /w"].join("\n"), reason],
             ["pnpm run build\ncwd /w/app", reason],
           ],
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    );
+
+    it.effect("declines every approval request on a read-only thread without asking", () =>
+      Effect.gen(function* () {
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: "/workspace",
+          sandboxPolicy: { type: "readOnly" },
+          toolAccess: "read-only",
+        });
+        const turnStartParams = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId,
+          codexInput: [{ type: "text", text: prompt }],
+          runtimePolicy,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+        });
+        const request = (
+          id: number,
+          method: string,
+          params: Record<string, unknown>,
+          result: Record<string, unknown>,
+        ): Array<CodexReplay.CodexAppServerReplayEntry> => [
+          { type: "emit_inbound", label: method, frame: { id, method, params } },
+          { type: "expect_outbound", label: method, frame: { id, result } },
+        ];
+        const item = { threadId: nativeThreadId, turnId: nativeTurnId, startedAtMs: 2 };
+        const legacy = { conversationId: nativeThreadId, reason: null };
+        const refused = { decision: { denied: { rejection: "This thread is read-only." } } };
+        const permissions = { network: { enabled: true } };
+        const preamble = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt });
+        const asked: Array<OrchestrationV2RuntimeRequest> = [];
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "read-only-approvals",
+            entries: [
+              ...preamble.slice(0, 5),
+              ...replayExchange(
+                3,
+                "thread/name/set",
+                { threadId: nativeThreadId, name: CODEX_TEST_THREAD_TITLE },
+                {},
+              ),
+              ...replayExchange(
+                4,
+                "config/read",
+                { cwd: "/workspace", includeLayers: false },
+                { config: {}, origins: {} },
+              ),
+              // The policy alone, with no flag on the MCP session, asks for the server check.
+              ...replayExchange(
+                5,
+                "mcpServerStatus/list",
+                { threadId: nativeThreadId, detail: "toolsAndAuthOnly" },
+                { data: [], nextCursor: null },
+              ),
+              {
+                type: "expect_outbound",
+                label: "turn/start",
+                frame: { id: 6, method: "turn/start", params: turnStartParams },
+              },
+              withReplayRequestId(preamble[6]!, 6),
+              preamble[7]!,
+              ...request(
+                0,
+                "item/commandExecution/requestApproval",
+                { ...item, itemId: "command", cwd: "/workspace", command: "curl example.com" },
+                { decision: "decline" },
+              ),
+              ...request(
+                1,
+                "item/fileChange/requestApproval",
+                { ...item, itemId: "patch", reason: null, grantRoot: null },
+                { decision: "decline" },
+              ),
+              ...request(
+                2,
+                "item/permissions/requestApproval",
+                { ...item, itemId: "permissions", cwd: "/workspace", reason: null, permissions },
+                { permissions: {}, scope: "turn" },
+              ),
+              ...request(
+                3,
+                "execCommandApproval",
+                {
+                  ...legacy,
+                  callId: "exec",
+                  command: ["touch", "x"],
+                  cwd: "/workspace",
+                  parsedCmd: [],
+                },
+                refused,
+              ),
+              ...request(
+                4,
+                "applyPatchApproval",
+                { ...legacy, callId: "apply", fileChanges: {}, grantRoot: null },
+                refused,
+              ),
+              turnCompleted(nativeTurnId),
+            ],
+          }),
+          (event) =>
+            event.type === "runtime_request.updated"
+              ? Effect.sync(() => void asked.push(event.runtimeRequest))
+              : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("read-only-approvals-attempt"),
+            text: prompt,
+            runtimePolicy,
+          }),
+        );
+        yield* harness.firstTerminal;
+
+        assert.deepEqual(asked, []);
+        assert.deepEqual(
+          harness.terminalEvents().map((event) => event.status),
+          ["completed"],
         );
       }).pipe(
         Effect.scoped,

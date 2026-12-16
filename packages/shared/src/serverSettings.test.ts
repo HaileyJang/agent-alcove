@@ -258,6 +258,23 @@ describe("serverSettings helpers", () => {
     });
   });
 
+  it("replaces a Collaboration partner whole, so a new model does not keep the old effort", () => {
+    const next = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      collaborationCodexModelSelection: {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-6-astra",
+      },
+    });
+
+    expect(next.collaborationCodexModelSelection).toEqual({
+      instanceId: "codex",
+      model: "gpt-6-astra",
+    });
+    expect(next.collaborationClaudeModelSelection).toEqual(
+      DEFAULT_SERVER_SETTINGS.collaborationClaudeModelSelection,
+    );
+  });
+
   it("falls back from a disabled source control writer provider without clearing its selection", () => {
     const instanceId = ProviderInstanceId.make("codex_writer");
     const sourceControlWriterModelSelection = createModelSelection(instanceId, "gpt-5.4-mini");

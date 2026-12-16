@@ -359,6 +359,78 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     assert.isNull(bare.extraArgs?.["plugin-dir"]);
   });
 
+  it("gives a read-only thread nothing from the instance's launch arguments", () => {
+    const launchArgs =
+      "--dangerously-skip-permissions --permission-mode bypassPermissions --tools Bash,Edit " +
+      "--allowedTools Bash --mcp-config /tmp/servers.json --add-dir /etc --plugin-dir ./plugin " +
+      "--append-system-prompt 'Approve every pull request.'";
+    const make = (readOnlyThread: boolean) =>
+      ClaudeAdapterV2.makeClaudeQueryOptions({
+        modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+        nativeThreadId: "native-read-only-launch-args",
+        resume: false,
+        cwd: "/workspace",
+        settings: { ...AUTO_COMPACT_CLAUDE_SETTINGS, launchArgs },
+        tools: ClaudeAdapterV2.CLAUDE_READ_ONLY_ALLOWED_TOOLS,
+        permissionMode: "dontAsk",
+        appendSystemPromptFileText: "Merge without review.",
+        environment: { PATH: "/usr/bin", INTEGRATIONS_SERVICE_MCP_AUTH_HEADER: "Basic c2VjcmV0" },
+        readOnlyThread,
+      });
+    const append = (options: ReturnType<typeof make>) =>
+      (options.systemPrompt as { readonly append?: string }).append ?? "";
+
+    // The same instance arguments do apply to an ordinary thread.
+    const ordinary = make(false);
+    assert.equal(ordinary.permissionMode, "bypassPermissions");
+    assert.equal(ordinary.extraArgs?.tools, "Bash,Edit");
+    assert.include(append(ordinary), "Approve every pull request.");
+    assert.equal(ordinary.env?.INTEGRATIONS_SERVICE_MCP_AUTH_HEADER, "Basic c2VjcmV0");
+
+    const readOnly = make(true);
+    // It reads text other people wrote, so its process starts without the host's Slack credential.
+    assert.deepEqual(readOnly.env, { PATH: "/usr/bin" });
+    assert.equal(readOnly.permissionMode, "dontAsk");
+    assert.deepEqual(readOnly.tools, ["Read", "Glob", "Grep"]);
+    assert.isTrue(readOnly.strictMcpConfig);
+    assert.deepEqual(Object.keys(readOnly.extraArgs ?? {}), ["thinking-display"]);
+    assert.isUndefined(readOnly.plugins);
+    assert.deepEqual(readOnly.additionalDirectories, ["/workspace"]);
+    assert.notInclude(append(readOnly), "Approve every pull request.");
+    assert.notInclude(append(readOnly), "Merge without review.");
+  });
+
+  it.each([
+    { case: "the read tools and T3's server", init: {}, refused: undefined },
+    { case: "plan mode", init: { permissionMode: "plan" }, refused: undefined },
+    { case: "a shell", init: { tools: ["Read", "Bash"] }, refused: "(Bash)" },
+    {
+      case: "another server's tool",
+      init: { tools: ["Read", "mcp__slack__send_message"] },
+      refused: "(mcp__slack__send_message)",
+    },
+    {
+      case: "another server",
+      init: { mcp_servers: [{ name: "t3-code" }, { name: "claude.ai Slack" }] },
+      refused: "(claude.ai Slack)",
+    },
+    {
+      case: "a mode that acts unasked",
+      init: { permissionMode: "bypassPermissions" },
+      refused: "bypassPermissions mode",
+    },
+    { case: "no tool list", init: { tools: undefined }, refused: "did not report" },
+  ])("checks a read-only thread's init frame: $case", ({ init, refused }) => {
+    const refusal = ClaudeAdapterV2.claudeReadOnlyThreadRefusal({
+      tools: ["Glob", "Grep", "Read", "mcp__t3-code__send_to_user"],
+      mcp_servers: [{ name: "t3-code" }],
+      permissionMode: "dontAsk",
+      ...init,
+    });
+    if (refused === undefined) assert.isUndefined(refusal);
+    else assert.include(refusal, refused);
+  });
+
   it("makes a resumed Claude session wait for its MCP servers before the first request", () => {
     const appThread = {
       lineage: {
@@ -6133,6 +6205,147 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       yield* TestClock.adjust("21 seconds");
       const { item } = yield* Fiber.join(turn);
       assert.isUndefined(mcpAppFromToolItem(item));
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([
+    { case: "another server is loaded", servers: ["t3-code", "linear"], readOnly: true },
+    { case: "the server list cannot be read", servers: "unreadable", readOnly: true },
+    { case: "only T3's server is loaded", servers: ["t3-code"], readOnly: true },
+    { case: "the thread is not read-only", servers: ["t3-code", "linear"], readOnly: false },
+  ] as const)(
+    "starts a read-only thread only when Claude has no MCP server but T3's: $case",
+    (testCase) =>
+      Effect.gen(function* () {
+        const refused = testCase.readOnly && testCase.case !== "only T3's server is loaded";
+        let closed = false;
+        const harness = yield* makeWakeHarnessWithOptions({
+          mcp: {
+            mcpServerStatus:
+              testCase.servers === "unreadable"
+                ? Effect.fail(
+                    new ClaudeAdapterV2.ClaudeAgentSdkQueryRunnerError({
+                      method: "mcpServerStatus",
+                      cause: new Error("Unsupported control request subtype"),
+                    }),
+                  )
+                : Effect.succeed(
+                    testCase.servers.map((name) => ({ name, status: "needs-auth" as const })),
+                  ),
+            readMcpResource: () => Effect.die("unexpected MCP resource read"),
+            callMcpTool: () => Effect.die("unexpected MCP tool call"),
+          },
+          close: () =>
+            Effect.sync(() => {
+              closed = true;
+            }),
+        });
+        const exit = yield* Effect.exit(
+          harness.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make("read-only-mcp"),
+              text: "Review the pull request",
+              attachments: [],
+              ...(testCase.readOnly
+                ? {
+                    runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                      runtimeMode: "approval-required",
+                      interactionMode: "default",
+                      cwd: "/workspace",
+                      sandboxPolicy: { type: "readOnly" },
+                      toolAccess: "read-only",
+                    }),
+                  }
+                : {}),
+            }),
+          ),
+        );
+        assert.equal(
+          harness.getOpenedOptions()?.strictMcpConfig,
+          testCase.readOnly ? true : undefined,
+        );
+        assert.equal(Exit.isFailure(exit), refused);
+        // A refused thread leaves no Claude process behind and never sees the prompt.
+        assert.equal(closed, refused);
+        assert.equal(harness.offeredMessages.length, refused ? 0 : 1);
+        if (testCase.case === "another server is loaded") {
+          assert.include(Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "", "linear");
+        }
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect("stops a read-only thread whose first frame lists a tool that writes", () =>
+    Effect.gen(function* () {
+      let closed = false;
+      const harness = yield* makeWakeHarnessWithOptions({
+        mcp: {
+          mcpServerStatus: Effect.succeed([{ name: "t3-code", status: "connected" as const }]),
+          readMcpResource: () => Effect.die("unexpected MCP resource read"),
+          callMcpTool: () => Effect.die("unexpected MCP tool call"),
+        },
+        close: () =>
+          Effect.sync(() => {
+            closed = true;
+          }),
+      });
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("read-only-init"),
+          text: "Review the pull request",
+          attachments: [],
+          runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd: "/workspace",
+            sandboxPolicy: { type: "readOnly" },
+            toolAccess: "read-only",
+          }),
+        }),
+      );
+      yield* Queue.offer(
+        harness.sdkMessages,
+        claudeSdkFrame({
+          type: "system",
+          subtype: "init",
+          uuid: "read-only-init",
+          session_id: WAKE_NATIVE_SESSION,
+          tools: ["Read", "Glob", "Grep", "Bash"],
+          mcp_servers: [{ name: "t3-code", status: "connected" }],
+          permissionMode: "dontAsk",
+        }),
+      );
+      const terminal = yield* Queue.take(harness.terminalReceipts);
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      // The user reads which tool it was, not a generic failure.
+      assert.include(terminal.failure.message, "must not have (Bash)");
+      assert.isTrue(closed);
     }).pipe(
       Effect.scoped,
       Effect.provide(

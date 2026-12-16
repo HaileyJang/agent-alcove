@@ -320,6 +320,19 @@ describe("server model preferences", () => {
   });
 });
 
+it("starts Collaboration with a Codex partner at medium effort and Claude at its default", () => {
+  const settings = decodeServerSettings({});
+  expect(settings.collaborationCodexModelSelection).toEqual({
+    instanceId: "codex",
+    model: "gpt-6.2-sol",
+    options: [{ id: "reasoningEffort", value: "medium" }],
+  });
+  expect(settings.collaborationClaudeModelSelection).toEqual({
+    instanceId: "claudeAgent",
+    model: "claude-opus-5-5",
+  });
+});
+
 it.each(["chatgpt", "openai"])(
   "disables retired %s read aloud without resetting other preferences",
   (provider) => {

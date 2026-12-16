@@ -71,13 +71,16 @@ import {
   CheckIcon,
   ChevronRightIcon,
   CornerLeftUpIcon,
+  FactoryIcon,
   FileSearchIcon,
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  InboxIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
+  NewspaperIcon,
   PaletteIcon,
   RotateCcwIcon,
   SettingsIcon,
@@ -151,6 +154,8 @@ import {
   useEnvironments,
   usePrimaryEnvironmentId,
 } from "../state/environments";
+import { useCatchUpSupported } from "../state/catchUp";
+import { useMyWorkSupported, useReviewFactorySupported } from "../state/myWork";
 import {
   useAnyEnvironmentHiding,
   useDescendantSubagentShells,
@@ -476,6 +481,9 @@ function OpenCommandPaletteDialog(props: {
   const pathname = useLocation({ select: (location) => location.pathname });
   const { openChildSearch, setOpen } = props;
   const { environments } = useEnvironments();
+  const myWorkSupported = useMyWorkSupported();
+  const factorySupported = useReviewFactorySupported();
+  const catchUpSupported = useCatchUpSupported();
   const setEnvironmentPinned = useSetEnvironmentPinned();
   const [workspaceFolder] = useState(() =>
     props.openIntent?.kind === "change-workspace-folder" ? props.openIntent.target : null,
@@ -1976,6 +1984,45 @@ function OpenCommandPaletteDialog(props: {
       icon: <IssueGlyph.issue className={ITEM_ICON_CLASS} />,
       run: async () => {
         await navigate({ to: "/issues", search: readIssueListPreferences() });
+      },
+    });
+  }
+
+  if (myWorkSupported) {
+    actionItems.push({
+      kind: "action",
+      value: "action:my-work",
+      searchTerms: ["my work", "jira", "assigned", "tickets", "review requests", "inbox"],
+      title: gt`Open My work`,
+      icon: <InboxIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/my-work" });
+      },
+    });
+  }
+
+  if (factorySupported) {
+    actionItems.push({
+      kind: "action",
+      value: "action:review-factory",
+      searchTerms: ["review factory", "coordinator", "review workers"],
+      title: gt`Review factory`,
+      icon: <FactoryIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/my-work", hash: "factory", hashScrollIntoView: false });
+      },
+    });
+  }
+
+  if (catchUpSupported) {
+    actionItems.push({
+      kind: "action",
+      value: "action:catch-up",
+      searchTerms: ["catch up", "catch-up", "rundown", "summary", "slack", "last night", "weekend"],
+      title: gt`Open Catch up`,
+      icon: <NewspaperIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/catch-up" });
       },
     });
   }

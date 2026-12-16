@@ -669,6 +669,12 @@ export function applyServerSettingsPatch(
     ...(patch.reviewGuideModelSelection !== undefined
       ? { reviewGuideModelSelection: patch.reviewGuideModelSelection }
       : {}),
+    ...(patch.collaborationCodexModelSelection !== undefined
+      ? { collaborationCodexModelSelection: patch.collaborationCodexModelSelection }
+      : {}),
+    ...(patch.collaborationClaudeModelSelection !== undefined
+      ? { collaborationClaudeModelSelection: patch.collaborationClaudeModelSelection }
+      : {}),
     ...(automaticGitFetchInterval !== undefined ? { automaticGitFetchInterval } : {}),
     ...(providerHealthRefreshInterval !== undefined ? { providerHealthRefreshInterval } : {}),
   };

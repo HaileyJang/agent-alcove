@@ -1,6 +1,6 @@
 # Appearance and themes
 
-Customize T3 Code's theme, light/dark appearance, math rendering, motion, and custom CSS. Appearance settings are saved per device or browser.
+Customize T3 Code's theme, fonts, light/dark appearance, math rendering, motion, and custom CSS. Appearance settings are saved per device or browser.
 
 ## Switch themes and appearance
 
@@ -11,6 +11,16 @@ Customize T3 Code's theme, light/dark appearance, math rendering, motion, and cu
   - On Android 12+, **Material You** pulls colors from your wallpaper (configurable separately for light and dark), and **Material You Layout** controls Material You shapes and spacing independently of the theme.
 
 To replace the desktop interface with your own build or try live edits, see [Custom frontends on desktop](./custom-frontends.md).
+
+## Fonts
+
+On web and desktop, **Settings → Appearance → Typography** sets the fonts:
+
+- **Interface font**: everything outside code blocks and the terminal. Choose a family and a size from 12 to 20 px.
+- **Monospace font**: code blocks, diffs, file previews, and the terminal.
+- **Advanced → Separate fonts**: set the prompt box, code, and terminal fonts one by one.
+
+The desktop app lists the fonts installed on your computer. In a browser that cannot list them, type the font's name. The reset arrow beside a font returns it to the default.
 
 ## Composer context
 

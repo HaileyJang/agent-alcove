@@ -74,6 +74,11 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
   workspace: Schema.optional(ProviderAdapterV2RuntimeWorkspace),
+  /**
+   * The thread is read-only: `sandboxPolicy` is the read-only one, and the adapter must give the
+   * agent nothing that writes or acts outside the thread's folder, or refuse the turn.
+   */
+  toolAccess: Schema.optional(Schema.Literal("read-only")),
 });
 export type ProviderAdapterV2RuntimePolicy = typeof ProviderAdapterV2RuntimePolicy.Type;
 
@@ -344,6 +349,23 @@ export class ProviderCompactionUnsupportedError extends Schema.TaggedError<Provi
 ) {
   override get message(): string {
     return "This provider does not support /compact. Start a new thread to continue with a fresh context.";
+  }
+}
+
+/**
+ * A read-only thread's provider process has, or cannot show that it lacks, something the thread
+ * must not have: a tool that writes, another tool server, a looser permission mode. The turn is
+ * refused; `detail` is the sentence the user reads.
+ */
+export class ProviderReadOnlyThreadRefusedError extends Schema.TaggedError<ProviderReadOnlyThreadRefusedError>()(
+  "ProviderReadOnlyThreadRefusedError",
+  {
+    driver: ProviderDriverKind,
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return this.detail;
   }
 }
 

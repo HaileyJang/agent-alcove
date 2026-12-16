@@ -354,6 +354,30 @@ const SETTINGS_SEARCH_ITEMS = [
     environmentOnly: true,
   },
   {
+    id: "collaboration",
+    title: msg("Collaboration"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [msg("pair partner claude codex discuss agree one answer second opinion")],
+    environmentOnly: true,
+  },
+  {
+    id: "collaboration-codex-partner",
+    title: msg("Codex partner"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [msg("collaboration pair model reasoning effort claude leads")],
+    environmentOnly: true,
+  },
+  {
+    id: "collaboration-claude-partner",
+    title: msg("Claude partner"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [msg("collaboration pair model effort codex leads")],
+    environmentOnly: true,
+  },
+  {
     id: "default-permissions",
     title: msg("Permissions"),
     to: "/settings/threads",
@@ -885,11 +909,11 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "proactive-panels",
-    title: msg("Open subagents, pull requests, and changes panels proactively"),
+    title: msg("Open pull requests and changes panels proactively"),
     to: "/settings/diffs",
     searchTerms: [
       msg(
-        "proactive automatically open subagents agents diff pull request pr right panel agent completion",
+        "proactive automatically open diff pull request pr right panel agent completion subagents dock",
       ),
     ],
   },
@@ -1367,6 +1391,33 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/source-control",
     scope: "environment-defaults",
     searchTerms: [msg("linear jira issues tracker team api key connect bind project")],
+  },
+  {
+    id: "my-work",
+    title: msg("My work"),
+    to: "/settings/source-control",
+    scope: "environment-defaults",
+    searchTerms: [msg("jira assigned tickets pull requests review requests twg inbox")],
+    environmentOnly: true,
+  },
+  {
+    id: "my-work-pr-exclusions",
+    title: msg("My work PR exclusions"),
+    to: "/settings/source-control",
+    scope: "environment-defaults",
+    searchTerms: [msg("hide filter review requests pull requests author title repository branch")],
+    environmentOnly: true,
+  },
+  {
+    id: "catch-up",
+    title: msg("Catch-up"),
+    to: "/settings/source-control",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("catch-up rundown summary slack channels bitbucket pull requests time zone tickets"),
+      msg("report verbosity length brief standard detailed"),
+    ],
+    environmentOnly: true,
   },
   {
     id: "source-control",

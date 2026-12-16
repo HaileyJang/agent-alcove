@@ -220,7 +220,11 @@ export function deriveThreadQueueWorkflowState(
       attachments: message?.attachments ?? [],
       messageId: run.userMessageId,
       stopBlocksPromotion: stopRequested && !(message !== undefined && isSlashCommand(message)),
-      startsOwnTurn: run.freshContext === true || run.outputSchema !== undefined,
+      // A Collaboration message may only join a turn that already collaborates.
+      startsOwnTurn:
+        run.freshContext === true ||
+        run.outputSchema !== undefined ||
+        (run.collaboration === true && activeRun?.collaboration !== true),
       ...(message?.context ? { context: message.context } : {}),
       ...(message ? { message } : {}),
     };

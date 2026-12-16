@@ -1395,6 +1395,20 @@ const CHAT_MARKDOWN_COMPONENTS = {
       renderContextReference,
     } = use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
+    // A citation kept by inert Markdown is a plain link: showing it must not ask any host for a
+    // favicon, a preview or a panel.
+    if (node?.properties?.dataCitation !== undefined) {
+      return (
+        <SharedTooltipTrigger
+          render={
+            <a href={href} target="_blank" rel="noopener noreferrer">
+              {children}
+            </a>
+          }
+          label={href}
+        />
+      );
+    }
     const citation = href ? parseAssistantCitationHref(href) : null;
     const before = node?.position?.start.offset;
     const after = node?.position?.end.offset;

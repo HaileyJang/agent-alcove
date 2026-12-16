@@ -236,6 +236,17 @@ it.effect("marks only requested forks as side chats and inherits parent permissi
       assert.equal(inherited.targetThread.runtimeMode, runtimeMode);
     }
 
+    // A read-only thread's context holds untrusted text, so what continues it stays read-only.
+    const readOnlySource = makeSourceProjection(sourceRun);
+    const readOnlyProjection = {
+      ...readOnlySource,
+      thread: { ...readOnlySource.thread, toolAccess: "read-only" as const },
+    };
+    for (const sideChat of [false, true]) {
+      const continued = yield* planFork(sourceRun, readOnlyProjection, { sideChat });
+      assert.equal(continued.targetThread.toolAccess, "read-only");
+    }
+
     const sideChatSource = makeSourceProjection(sourceRun);
     const sideChatProjection = {
       ...sideChatSource,

@@ -111,6 +111,7 @@ import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
+import { canCollaborateOn } from "@t3tools/shared/collaboration";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
   backgroundWorkHoldsCompletion,
@@ -3398,6 +3399,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : { idleCompaction: queuedMessage.idleCompaction }),
         }),
         ...(freshContext ? { freshContext: true } : {}),
+        ...(queuedRun.collaboration === true ? { collaboration: true } : {}),
         providerThreadId: queuedProviderThread.id,
         inputIntent: "queued_turn",
         status: "completed",
@@ -3946,6 +3948,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         messageId: message.id,
         steerFollowUpOfRunId: run.id,
         steerFollowUpAfterRunOrdinal: afterRunOrdinal,
+        ...(steer?.collaboration === true ? { collaboration: true } : {}),
         ...(message.followsThreadSelection === true
           ? {}
           : { modelSelection: steer?.modelSelection ?? run.modelSelection }),
@@ -4418,6 +4421,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       branch: command.branch,
       worktreePath: command.worktreePath,
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
+      ...(command.toolAccess === undefined ? {} : { toolAccess: command.toolAccess }),
       ...(group === undefined ? {} : { group }),
       activeProviderThreadId: null,
       pullRequests: [],
@@ -7046,6 +7050,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly idleCompaction?: OrchestrationV2ConversationMessage["idleCompaction"];
     readonly delegatedCompletion?: OrchestrationV2ConversationMessage["delegatedCompletion"];
     readonly notification?: OrchestrationV2ConversationMessage["notification"];
+    /** Kept with the steer: a follow-up turn of its own, if the steer never lands, still owes it. */
+    readonly collaboration?: true;
     readonly forceRestart: boolean;
   }) {
     const targetRun = input.projection.runs.find((candidate) => candidate.id === input.targetRunId);
@@ -7366,6 +7372,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             providerTurnId: providerTurn.id,
             messageId: input.messageId,
             ...(steerCarriesSelection ? { modelSelection: input.modelSelection } : {}),
+            ...(input.collaboration ? { collaboration: true } : {}),
             steerFollowUpAfterRunOrdinal: Math.max(
               0,
               ...input.projection.runs.map((run) => run.ordinal),
@@ -8345,8 +8352,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     const output = outputSchema === undefined ? {} : { outputSchema };
+    // A flagged message collaborates in any turn it starts, also one a steer falls back to below.
+    // Only a steer that joins a turn that already collaborates needs no partner of its own.
+    const wantsCollaboration = command.collaboration === true && canCollaborateOn(command.text);
+    const steerTargetId = dispatchMode.type === "steer_active" ? dispatchMode.targetRunId : null;
+    const joinsCollaboration =
+      projection.runs.find((run) => run.id === steerTargetId)?.collaboration === true;
+    // A run that continues one cut short still collaborates. So does the turn a delegate's
+    // result wakes: the lead's wait ends its turn long before a slow partner answers.
+    const wakingTaskIds =
+      command.notification?.source.kind === "delegated_task"
+        ? command.notification.source.taskIds
+        : [];
+    const pairingRunIds = new Set([
+      continuedRunId,
+      command.delegatedCompletion?.parentRunId,
+      ...projection.subagents.flatMap((task) =>
+        wakingTaskIds.includes(task.id) ? [task.runId] : [],
+      ),
+    ]);
+    const collaborates =
+      wantsCollaboration ||
+      projection.runs.some((run) => pairingRunIds.has(run.id) && run.collaboration === true);
+    const collaboration = collaborates ? { collaboration: true as const } : {};
     if (
-      (freshContext || command.outputSchema !== undefined) &&
+      (freshContext ||
+        command.outputSchema !== undefined ||
+        (wantsCollaboration && !joinsCollaboration)) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
     ) {
       dispatchMode = { type: "queue_after_active" };
@@ -8531,7 +8563,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         activeTurn !== undefined &&
         providerThread?.providerSessionId != null &&
         (!goalNotice || providerThread.goal?.status === "active") &&
-        (activeMessage === undefined || !isNativeMaintenanceCommand(activeMessage))
+        (activeMessage === undefined || !isNativeMaintenanceCommand(activeMessage)) &&
+        // A partner's reply joins only the turn of its own pairing. In any other turn it would
+        // arrive without its instructions or count toward another request's sign-off, so it
+        // waits and starts a turn of its own.
+        (!collaborates || (active.collaboration === true && pairingRunIds.has(active.id)))
       ) {
         const session = yield* providerSessions
           .get(providerThread.providerSessionId)
@@ -8672,6 +8708,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.senderThreadId === undefined ? {} : { senderThreadId: command.senderThreadId }),
         ...(command.linkedSender === undefined ? {} : { linkedSender: command.linkedSender }),
         ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
+        ...(wantsCollaboration ? { collaboration: true } : {}),
         forceRestart: dispatchMode.type === "restart_active",
       });
       return;
@@ -8958,6 +8995,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
+        ...collaboration,
       };
       const attempt: OrchestrationV2RunAttempt = {
         id: attemptId,
@@ -9389,6 +9427,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...wakeWorkStartedAt(projection, command),
         ...(freshContext ? { freshContext: true } : {}),
         ...output,
+        ...collaboration,
       };
       const attempt: OrchestrationV2RunAttempt = {
         id: attemptId,
@@ -9474,6 +9513,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.context ? { context: command.context } : {}),
         attachments: command.attachments,
         ...(freshContext ? { freshContext: true } : {}),
+        ...(wantsCollaboration ? { collaboration: true } : {}),
         ...(run.contextHandoffId === null ? modelSwitchSince(projection, modelSelection) : {}),
       };
       const preparationTurnItem: OrchestrationV2TurnItem | null =
@@ -10242,6 +10282,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(continuedTaskId === undefined ? {} : { delegatedTaskId: continuedTaskId }),
       ...wakeWorkStartedAt(projection, command),
       ...output,
+      ...collaboration,
     };
     const attempt: OrchestrationV2RunAttempt = {
       id: attemptId,
@@ -10325,6 +10366,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       text: dispatchText,
       ...(command.context ? { context: command.context } : {}),
       attachments: command.attachments,
+      ...(wantsCollaboration ? { collaboration: true } : {}),
       ...(run.contextHandoffId === null
         ? modelSwitchSince(
             projection,
@@ -13302,6 +13344,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "A message that asks for a result can't steer the current turn.",
       });
     }
+    // It may join a turn that already collaborates; any other turn would leave it without a partner.
+    if (queuedRun.collaboration === true && target?.collaboration !== true) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "A Collaboration message can't steer the current turn.",
+      });
+    }
     // A steered command replaces the turn's task, so promoting one only moves it first.
     const isCommand = goalCommand !== null || isSlashCommand(queuedMessage);
     // The agent would decline this steer and queue it again, so it runs next like a command.
@@ -13473,6 +13523,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(queuedMessage.idleCompaction === undefined
         ? {}
         : { idleCompaction: queuedMessage.idleCompaction }),
+      ...(queuedRun.collaboration === true ? { collaboration: true } : {}),
       forceRestart: false,
     });
   });
@@ -13767,6 +13818,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const { steerWhenReadyRunId: _, ...queued } = updatedRun;
       updatedRun = queued;
     }
+    // A command runs alone: it gets no partner, so it loses the marker and may steer again.
+    const dropsCollaboration = updatedRun.collaboration === true && !canCollaborateOn(command.text);
+    if (dropsCollaboration) {
+      const { collaboration: _, ...alone } = updatedRun;
+      updatedRun = alone;
+    }
     if (updatedRun !== queuedRun) {
       yield* emitEvent({
         type: "run.updated",
@@ -13797,6 +13854,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }),
     });
     if (queuedTurnItem !== undefined && queuedTurnItem.type === "user_message") {
+      const { collaboration: _collaboration, ...unmarkedTurnItem } = queuedTurnItem;
       yield* emitEvent({
         type: "turn-item.updated",
         threadId: command.threadId,
@@ -13805,7 +13863,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
         payload: withoutGuestAttribution({
-          ...queuedTurnItem,
+          ...(dropsCollaboration ? unmarkedTurnItem : queuedTurnItem),
           text: command.text,
           ...editedAttachments,
           ...(command.context ? { context: command.context } : {}),

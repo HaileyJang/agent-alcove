@@ -16,6 +16,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
   applyPreferredCodexDefaultModel,
+  codexAppServerEnvironment,
   checkCodexProviderStatus,
   codexCustomEndpoint,
   codexRoutesSpendNativeQuota,
@@ -137,6 +138,17 @@ function makeFakeCodexAppServers() {
   );
   return { helpers, spawner, startupWork };
 }
+
+it("starts the Codex app-server without the host's Slack credential", () => {
+  const environment = codexAppServerEnvironment({
+    PATH: "/usr/bin",
+    INTEGRATIONS_SERVICE_MCP_AUTH_HEADER: "Basic c2VjcmV0",
+  });
+  // Present and undefined: the spawner deletes such a name, also from what it would inherit.
+  assert.isTrue(Object.hasOwn(environment, "INTEGRATIONS_SERVICE_MCP_AUTH_HEADER"));
+  assert.isUndefined(environment.INTEGRATIONS_SERVICE_MCP_AUTH_HEADER);
+  assert.equal(environment.PATH, "/usr/bin");
+});
 
 it.effect("reuses one Codex skills helper per launch until it idles out", () =>
   Effect.gen(function* () {

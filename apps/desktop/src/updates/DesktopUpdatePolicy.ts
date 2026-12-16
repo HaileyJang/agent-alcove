@@ -1,21 +1,11 @@
 /**
- * DesktopUpdatePolicy - what the administrator's managed policy allows the desktop updater to do.
- * The desktop reads the policy file itself, before any backend runs, and fails closed: a policy it
- * cannot read turns updates off.
+ * DesktopUpdatePolicy - what the desktop updater may do. In Agent Alcove that is nothing.
  *
  * @module DesktopUpdatePolicy
  */
-import {
-  managedUpdatesMessage,
-  type ManagedPolicyDocument,
-  type ManagedUpdatesMode,
-} from "@t3tools/contracts";
+import type { ManagedUpdatesMode } from "@t3tools/contracts";
 import * as Context from "effect/Context";
-import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-
-import * as DesktopManagedPolicy from "../app/DesktopManagedPolicy.ts";
-import * as DesktopObservability from "../app/DesktopObservability.ts";
 
 export interface UpdatePolicy {
   readonly mode: ManagedUpdatesMode;
@@ -36,54 +26,19 @@ export const unmanagedUpdatePolicy: UpdatePolicy = {
   message: null,
 };
 
-function resolveUpdatePolicy(document: ManagedPolicyDocument | undefined): UpdatePolicy {
-  const updates = document?.limits?.updates;
-  if (document === undefined || updates === undefined) return unmanagedUpdatePolicy;
-  return {
-    mode: updates.mode,
-    feedUrl: updates.feedUrl,
-    allowNightly: updates.allowNightly ?? true,
-    message: managedUpdatesMessage(document.organization),
-  };
-}
+/**
+ * Agent Alcove has no update feed of its own, and T3 Code's would replace it with T3 Code, so
+ * the updater is always off. A newer build comes from rebuilding the fork.
+ */
+const forkUpdatePolicy: UpdatePolicy = {
+  mode: "off",
+  feedUrl: undefined,
+  allowNightly: false,
+  message:
+    "Updates are off: Agent Alcove is an unofficial fork with no update feed. Rebuild it from source to update.",
+};
 
-const { logInfo, logError } = DesktopObservability.makeComponentLogger("desktop-update-policy");
-
-const make = Effect.gen(function* () {
-  return yield* (yield* DesktopManagedPolicy.DesktopManagedPolicy).read.pipe(
-    Effect.map((found) => ({
-      source: found?.source,
-      policy: resolveUpdatePolicy(found?.document),
-    })),
-    Effect.tap(({ source, policy }) =>
-      policy.message === null
-        ? Effect.void
-        : logInfo("managed policy restricts updates", {
-            source,
-            mode: policy.mode,
-            customFeed: policy.feedUrl !== undefined,
-            allowNightly: policy.allowNightly,
-          }),
-    ),
-    Effect.map(({ policy }) => policy),
-    Effect.catchTags({
-      ManagedPolicyFileError: (error) =>
-        logError("updates are off because the managed policy cannot be used", {
-          path: error.path,
-          reason: error.reason,
-        }).pipe(
-          Effect.as<UpdatePolicy>({
-            mode: "off",
-            feedUrl: undefined,
-            allowNightly: false,
-            message: `Updates are off because T3 Code cannot use the managed policy at ${error.path}. Contact your administrator.`,
-          }),
-        ),
-    }),
-  );
-});
-
-export const layer = Layer.effect(DesktopUpdatePolicy, make);
+export const layer = Layer.succeed(DesktopUpdatePolicy, forkUpdatePolicy);
 
 export const layerTest = (policy: UpdatePolicy = unmanagedUpdatePolicy) =>
   Layer.succeed(DesktopUpdatePolicy, policy);

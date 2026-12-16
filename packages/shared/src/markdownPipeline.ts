@@ -560,6 +560,36 @@ export function chatMarkdownImageSources(markdown: string): Array<string> {
   return sources;
 }
 
+interface PlainTextNode {
+  readonly type: string;
+  readonly value?: unknown;
+  readonly children?: ReadonlyArray<PlainTextNode>;
+}
+const plainText = (node: PlainTextNode): string =>
+  typeof node.value === "string" ? node.value : (node.children ?? []).map(plainText).join("");
+
+/**
+ * A reply's sections as the chat renderer shows them: the text of each top-level heading of
+ * level two, in order. A `##` line inside a code block, a quote, a list or raw HTML is not one.
+ */
+export function chatMarkdownSections(markdown: string): Array<string> {
+  return imageSourceProcessor
+    .parse(markdown)
+    .children.flatMap((node) =>
+      node.type === "heading" && node.depth === 2 ? [plainText(node)] : [],
+    );
+}
+
+/**
+ * The body of a reply that is one code block and nothing else, as a model sometimes wraps a
+ * Markdown answer; null for any other reply.
+ */
+export function chatMarkdownSoleCodeBlock(markdown: string): string | null {
+  const { children } = imageSourceProcessor.parse(markdown);
+  const [only] = children;
+  return children.length === 1 && only?.type === "code" ? only.value : null;
+}
+
 const linkDestinationProcessor = unified().use(remarkParse).use(remarkKeepWindowsPaths);
 
 // An angle destination cannot hold an unescaped `<` or `>`, or end on a lone backslash.

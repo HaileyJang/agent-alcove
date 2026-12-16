@@ -103,6 +103,7 @@ import {
   formatClaudeResumeCompactionQuestion,
 } from "@t3tools/shared/claudeCompaction";
 import {
+  CATCH_UP_SLACK_CREDENTIAL_VARIABLE,
   type AgentFeedbackMode,
   type ChatAttachment,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
@@ -402,6 +403,7 @@ export const CLAUDE_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CLAUDE_PROV
 const CLAUDE_SCRIPT_EXTENSIONS = [".js", ".mjs", ".tsx", ".ts", ".jsx"];
 // The SDK has no control-request deadline; the CLI waits up to 30 s per MCP server.
 const CLAUDE_MCP_REGISTRATION_TIMEOUT = "90 seconds";
+const CLAUDE_READ_ONLY_MCP_CHECK_TIMEOUT = "30 seconds";
 const CLAUDE_BOOT_TIMEOUT = "5 minutes";
 // Claude can consume a subagent result before the launching turn ends, leaving
 // its notification with no native wake turn to answer the continuation.
@@ -1312,6 +1314,7 @@ export interface ClaudeAgentSdkLoggedQueryOptions {
   readonly hasCanUseTool?: true;
   readonly hasEnvironment?: true;
   readonly hasMcpServers?: true;
+  readonly strictMcpConfig?: true;
 }
 
 export type ClaudeAgentSdkProtocolLogEvent =
@@ -1466,6 +1469,7 @@ export function loggedClaudeQueryOptions(
     ...(options.canUseTool === undefined ? {} : { hasCanUseTool: true }),
     ...(options.env === undefined ? {} : { hasEnvironment: true }),
     ...(options.mcpServers === undefined ? {} : { hasMcpServers: true }),
+    ...(options.strictMcpConfig === true ? { strictMcpConfig: true } : {}),
   };
 }
 
@@ -2710,6 +2714,13 @@ const subagentInstructions =
       },
     });
 
+// A read-only thread reads text other people wrote, so its process starts without the host
+// account's credentials, whatever the server's own environment holds.
+function withoutHostCredentials(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { [CATCH_UP_SLACK_CREDENTIAL_VARIABLE]: _withheld, ...rest } = environment;
+  return rest;
+}
+
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
   readonly modelCatalog?: ClaudeModelCatalog;
@@ -2726,6 +2737,12 @@ export function makeClaudeQueryOptions(input: {
   readonly sdkSettings?: string | ClaudeSdkSettings;
   readonly environment?: NodeJS.ProcessEnv;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
+  /**
+   * A read-only thread: the runtime policy alone sets its tools and permission mode. None of the
+   * instance's launch arguments apply (its `--settings` arrive as `sdkSettings`), and no MCP
+   * server loads from the user's Claude setup: settings, plugins or claude.ai connectors.
+   */
+  readonly readOnlyThread?: boolean;
   readonly agentFeedback?: AgentFeedbackMode;
   /** The thread's T3 MCP session holds the `preview` capability. */
   readonly browserToolsAvailable?: boolean;
@@ -2746,6 +2763,7 @@ export function makeClaudeQueryOptions(input: {
   readonly toolSearchOverride?: "true";
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
+  const launchArgs = input.readOnlyThread === true ? undefined : input.settings?.launchArgs;
   const {
     // claudeLaunchArgDirectories reads every --add-dir into additionalDirectories.
     "add-dir": _launchArgAddDir,
@@ -2758,14 +2776,14 @@ export function makeClaudeQueryOptions(input: {
     // The SDK replaces this flag with options.settings, so it arrives read as sdkSettings.
     settings: _launchArgSettings,
     ...extraArgs
-  } = input.settings === undefined
-    ? {}
-    : parseCliArgs(input.settings.launchArgs, claudeLaunchArgParseOptions).flags;
+  } = launchArgs === undefined ? {} : parseCliArgs(launchArgs, claudeLaunchArgParseOptions).flags;
   // Claude Code overwrites its CLI append text with the SDK's initialize
   // appendSystemPrompt, so launch-argument text has to travel in that value.
   // The CLI puts file text before inline text and trims one trailing newline.
   const launchAppendSystemPrompt = [
-    input.appendSystemPromptFileText?.replace(/\r?\n$/, ""),
+    input.readOnlyThread === true
+      ? undefined
+      : input.appendSystemPromptFileText?.replace(/\r?\n$/, ""),
     launchArgAppendSystemPrompt,
   ].filter((text): text is string => typeof text === "string" && text.length > 0);
   const requestThinkingSummaries =
@@ -2775,7 +2793,7 @@ export function makeClaudeQueryOptions(input: {
     extraArgs["thinking-display"] = "summarized";
   }
   const pluginDirectories =
-    input.settings === undefined ? [] : claudeLaunchArgPluginDirectories(input.settings.launchArgs);
+    launchArgs === undefined ? [] : claudeLaunchArgPluginDirectories(launchArgs);
   // A bare --plugin-dir still reaches Claude, which reports the missing path.
   if (launchArgPluginDir === null) extraArgs["plugin-dir"] = null;
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
@@ -2884,8 +2902,16 @@ export function makeClaudeQueryOptions(input: {
     ...(input.settings?.binaryPath
       ? { pathToClaudeCodeExecutable: input.settings.binaryPath }
       : {}),
-    ...(input.environment === undefined ? {} : { env: input.environment }),
+    ...(input.environment === undefined
+      ? {}
+      : {
+          env:
+            input.readOnlyThread === true
+              ? withoutHostCredentials(input.environment)
+              : input.environment,
+        }),
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
+    ...(input.readOnlyThread === true ? { strictMcpConfig: true } : {}),
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
@@ -2941,7 +2967,7 @@ export function makeClaudeQueryOptions(input: {
     ...(input.cwd === null ? [] : [input.cwd]),
     ...(input.workspace?.extraRoots ?? []),
     ...(input.attachmentsDir === undefined ? [] : [input.attachmentsDir]),
-    ...claudeLaunchArgDirectories(input.settings?.launchArgs),
+    ...claudeLaunchArgDirectories(launchArgs),
   ];
   const withDirectories =
     additionalDirectories.length === 0 ? options : { ...options, additionalDirectories };
@@ -3056,6 +3082,52 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
 
 // The name this adapter registers T3's MCP server under, and so the one Claude gives for it.
 const CLAUDE_T3_MCP_SERVER = "t3-code";
+
+/** The MCP servers a Claude process has besides T3's, whatever their state. */
+function claudeMcpServersBesidesT3(
+  statuses: ReadonlyArray<{ readonly name: string }>,
+): ReadonlyArray<string> {
+  return statuses.map((server) => server.name).filter((name) => name !== CLAUDE_T3_MCP_SERVER);
+}
+
+const CLAUDE_READ_ONLY_THREAD_TOOLS: ReadonlySet<string> = new Set(CLAUDE_READ_ONLY_ALLOWED_TOOLS);
+// Both modes a read-only thread's policy can ask for; neither lets a tool act unasked.
+const CLAUDE_READ_ONLY_THREAD_PERMISSION_MODES: ReadonlySet<string> = new Set(["dontAsk", "plan"]);
+const CLAUDE_READ_ONLY_THREAD_REFUSED = "A read-only thread cannot run on Claude here";
+
+/**
+ * Why a read-only thread must stop, read from the init frame that opens each turn: the first
+ * place Claude names its tools. Undefined when it lists only the read tools, T3's server and a
+ * mode that asks for nothing; a frame that leaves one of the three out is refused too.
+ */
+export function claudeReadOnlyThreadRefusal(init: {
+  readonly tools?: ReadonlyArray<string> | undefined;
+  readonly mcp_servers?: ReadonlyArray<{ readonly name: string }> | undefined;
+  readonly permissionMode?: string | undefined;
+}): string | undefined {
+  if (
+    init.tools === undefined ||
+    init.mcp_servers === undefined ||
+    init.permissionMode === undefined
+  ) {
+    return `Claude did not report its tools, tool servers and permission mode. ${CLAUDE_READ_ONLY_THREAD_REFUSED}`;
+  }
+  const tools = init.tools.filter(
+    (tool) =>
+      !CLAUDE_READ_ONLY_THREAD_TOOLS.has(tool) &&
+      !tool.startsWith(`mcp__${CLAUDE_T3_MCP_SERVER}__`),
+  );
+  if (tools.length > 0) {
+    return `Claude loaded tools a read-only thread must not have (${tools.join(", ")}). ${CLAUDE_READ_ONLY_THREAD_REFUSED}`;
+  }
+  const servers = claudeMcpServersBesidesT3(init.mcp_servers);
+  if (servers.length > 0) {
+    return `Claude still has other tool servers loaded for this thread (${servers.join(", ")}). ${CLAUDE_READ_ONLY_THREAD_REFUSED}`;
+  }
+  return CLAUDE_READ_ONLY_THREAD_PERMISSION_MODES.has(init.permissionMode)
+    ? undefined
+    : `Claude runs this thread in ${init.permissionMode} mode. ${CLAUDE_READ_ONLY_THREAD_REFUSED}`;
+}
 
 // request_secret can wait an hour; exceed Claude's default 60 s timeout.
 export const CLAUDE_T3_MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1_000;
@@ -14917,12 +14989,37 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ),
           );
 
+        // A read-only thread may run only when Claude has no MCP server but T3's. Checked before
+        // any prompt is sent, once per process: the list is fixed when the process starts. A
+        // check that cannot be read fails the turn like a loaded server does.
+        const requireOnlyT3McpServers = Effect.fn("ClaudeAdapterV2.requireOnlyT3McpServers")(
+          function* (query: ClaudeAgentSdkQuerySession) {
+            const refused = (detail: string) =>
+              new ProviderAdapter.ProviderReadOnlyThreadRefusedError({
+                driver: CLAUDE_PROVIDER,
+                detail: `${detail} ${CLAUDE_READ_ONLY_THREAD_REFUSED}`,
+              });
+            const statuses = yield* query.mcpServerStatus.pipe(
+              Effect.timeout(CLAUDE_READ_ONLY_MCP_CHECK_TIMEOUT),
+              Effect.mapError(() => refused("Claude did not report which tool servers it loaded.")),
+            );
+            const loaded = claudeMcpServersBesidesT3(statuses);
+            if (loaded.length > 0) {
+              return yield* refused(
+                `Claude still has other tool servers loaded for this thread (${loaded.join(", ")}).`,
+              );
+            }
+          },
+        );
+
         const openQuery = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           nativeThreadId: string,
           queryPolicy: Effect.Success<ReturnType<typeof queryPolicyForTurn>>,
         ) {
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const readOnlyThread =
+            mcpSession?.readOnly === true || turnInput.runtimePolicy.toolAccess === "read-only";
           // Claude Code defers its goal Stop hook only for its own background tasks, so a goal
           // re-prompts in a loop while T3 work that will wake this thread is still running.
           const onStop: HookCallback = (hookInput) =>
@@ -15214,6 +15311,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(mcpOverrides.mcpServers === undefined
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),
+            ...(readOnlyThread ? { readOnlyThread: true } : {}),
             browserToolsAvailable: mcpSession?.capabilities?.has("preview") === true,
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
             permissionMode: queryPolicy.permissionMode,
@@ -15281,6 +15379,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 : Effect.void,
             ),
           );
+          if (readOnlyThread) {
+            yield* requireOnlyT3McpServers(querySession).pipe(
+              Effect.onError(() => querySession.close.pipe(Effect.ignore)),
+            );
+          }
           // A new session's spawn applied this turn's title. A resume keeps the session's stored
           // title, so the last applied one stays authoritative until a turn compares again.
           if (!shouldResume) {
@@ -15349,6 +15452,20 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             Stream.runForEach((message) =>
               sdkMessageLock.withPermits(1)(
                 Effect.gen(function* () {
+                  if (readOnlyThread && message.type === "system" && message.subtype === "init") {
+                    const refusal = claudeReadOnlyThreadRefusal(message);
+                    if (refusal !== undefined) {
+                      // The frame precedes the model's first reply, so no tool has run yet.
+                      yield* querySession.close.pipe(Effect.ignore);
+                      return yield* new ClaudeAgentSdkQueryRunnerError({
+                        method: "init",
+                        cause: new ProviderAdapter.ProviderReadOnlyThreadRefusedError({
+                          driver: CLAUDE_PROVIDER,
+                          detail: refusal,
+                        }),
+                      });
+                    }
+                  }
                   let firstInit = false;
                   if (
                     (message.type === "assistant" || message.type === "user") &&

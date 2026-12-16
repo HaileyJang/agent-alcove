@@ -186,6 +186,14 @@ export function isSlashCommand(message: {
   return message.attachments.length === 0 && /^\/[\w:-]+(?:\s|$)/u.test(message.text.trim());
 }
 
+// A first word with a second slash is a path, not a command.
+const OPENING_SLASH_COMMAND = /^\s*\/[^\s/]+(?:\s|$)/u;
+
+/** Whether a provider would run this prompt as its own command: it opens with one, attachments or not. */
+export function opensWithSlashCommand(text: string): boolean {
+  return OPENING_SLASH_COMMAND.test(text);
+}
+
 /** `/clear` as the whole message arms a fresh session instead of sending. */
 export function isClearComposerCommand(text: string): boolean {
   return /^\/clear\s*$/i.test(text.trim());

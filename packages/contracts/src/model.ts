@@ -149,6 +149,10 @@ export const DEFAULT_TEXT_GENERATION_MODEL = "gpt-6-luna";
 /** The model an Antigravity instance advertises as its default. Never send this ID to ACP. */
 export const ANTIGRAVITY_DEFAULT_MODEL = "antigravity-default";
 export const DEFAULT_TEXT_GENERATION_REASONING_EFFORT = "low";
+/** The partners a Collaboration turn starts until Settings names others. */
+export const DEFAULT_COLLABORATION_CODEX_MODEL = "gpt-6.2-sol";
+export const DEFAULT_COLLABORATION_CODEX_REASONING_EFFORT = "medium";
+export const DEFAULT_COLLABORATION_CLAUDE_MODEL = "claude-opus-5-5";
 
 /** Let Muse pick the account's default model. Never send this ID to Muse. */
 export const MUSE_DEFAULT_MODEL = "default";

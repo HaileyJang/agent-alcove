@@ -27,7 +27,7 @@ const createFixtureDatabase = Effect.fn("createSqliteStateFixtureDatabase")(func
 
 it.layer(NodeServices.layer)("t3-sqlite-state", (it) => {
   it.effect.skipIf(!symlinksSupported)(
-    "backs up isolated state before writes and refuses the shared home",
+    "backs up isolated state before writes and refuses the shared home and T3 Code's home",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -69,6 +69,17 @@ it.layer(NodeServices.layer)("t3-sqlite-state", (it) => {
           { sharedHome: baseDir },
         ).pipe(Effect.flip);
         assert.equal(aliasError._tag, "SqliteStateSharedHomeMutationError");
+
+        const homeDirectory = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-sqlite-state-home-",
+        });
+        const upstreamHome = path.join(homeDirectory, ".t3");
+        yield* createFixtureDatabase(upstreamHome);
+        const upstreamError = yield* runSqliteState(
+          { operation: "exec", baseDir: upstreamHome, sql: "DELETE FROM fixtures" },
+          { homeDirectory },
+        ).pipe(Effect.flip);
+        assert.equal(upstreamError._tag, "SqliteStateSharedHomeMutationError");
       }),
   );
 });

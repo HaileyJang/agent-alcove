@@ -56,6 +56,8 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { AgentElapsed } from "./AgentElapsed";
 import { BackgroundThreadContext } from "./backgroundThread";
+import { MinimizeSessionButton } from "./MinimizeSessionButton";
+import { isMinimizableSpawnedThread } from "./spawnedSessionDock.logic";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { closeThreadFindIn } from "./threadFindStore";
 import {
@@ -72,6 +74,8 @@ export function SubagentPaneHeader(props: {
   readonly onBackToSubagents?: (() => void) | undefined;
   readonly onOpenInMainView?: (() => void) | undefined;
   readonly onClose?: (() => void) | undefined;
+  /** Shown in place of Close for a spawned session, which goes to the agent dock. */
+  readonly onMinimize?: (() => void) | undefined;
 }) {
   const gt = useGT();
   return (
@@ -111,7 +115,9 @@ export function SubagentPaneHeader(props: {
           side="bottom"
         />
       ) : null}
-      {props.onClose ? (
+      {props.onMinimize ? (
+        <MinimizeSessionButton onMinimize={props.onMinimize} />
+      ) : props.onClose ? (
         <Button variant="ghost-muted" size="icon-xs" aria-label={gt`Close`} onClick={props.onClose}>
           <XIcon />
         </Button>
@@ -384,7 +390,9 @@ export default function SideThreadPane(props: {
           title={title}
           onBackToSubagents={props.onBackToSubagents}
           onOpenInMainView={thread !== null ? props.onOpenInMainView : undefined}
-          onClose={props.onClose}
+          {...(isMinimizableSpawnedThread(threadMeta)
+            ? { onMinimize: props.onClose }
+            : { onClose: props.onClose })}
           leading={
             <ThreadRelationshipIcon
               driver={subagentDriver}

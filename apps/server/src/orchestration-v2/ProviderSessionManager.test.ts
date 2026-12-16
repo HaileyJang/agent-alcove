@@ -311,6 +311,7 @@ function makeThreadCreatedEvent(input: {
   readonly projectId?: ProjectId;
   readonly delegatedBy?: ThreadId;
   readonly toolOverrides?: ThreadToolOverrides;
+  readonly toolAccess?: "read-only";
 }) {
   return Effect.gen(function* () {
     const projectId =
@@ -352,6 +353,7 @@ function makeThreadCreatedEvent(input: {
       lastVisitedAt: null,
       deletedAt: null,
       ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
+      ...(input.toolAccess === undefined ? {} : { toolAccess: input.toolAccess }),
     };
     return {
       id: yield* input.idAllocator.allocate.event({ threadId: input.threadId }),
@@ -962,6 +964,7 @@ function runBrowserAccessScenario(input: {
   readonly projectExists?: boolean;
   readonly delegatedBy?: ThreadId;
   readonly toolOverrides?: ThreadToolOverrides;
+  readonly toolAccess?: "read-only";
   readonly settingsUnreadable?: boolean;
   readonly mcpServers?: ServerSettingsType["mcpServers"];
   readonly projectMcpServers?: McpServerProjectOverrides;
@@ -1001,6 +1004,7 @@ function runBrowserAccessScenario(input: {
               projectId,
               ...(input.delegatedBy === undefined ? {} : { delegatedBy: input.delegatedBy }),
               ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
+              ...(input.toolAccess === undefined ? {} : { toolAccess: input.toolAccess }),
             }),
           ],
         });
@@ -2629,6 +2633,52 @@ it.effect(
           },
         },
       ]);
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 gives a read-only thread no browser, no device and none of the user's MCP servers",
+  () =>
+    Effect.gen(function* () {
+      const everythingOn = {
+        enableAgentBrowserAccess: true,
+        projectOverride: true,
+        deviceOverride: true,
+        enableDeviceSupport: true,
+        mcpServers: {
+          linear: {
+            enabled: true,
+            transport: { type: "http", url: "https://mcp.linear.app/mcp", headers: [] },
+          },
+        },
+      } as const;
+      const sessionOf = (toolAccess?: "read-only") =>
+        runBrowserAccessScenario({
+          ...everythingOn,
+          ...(toolAccess === undefined ? {} : { toolAccess }),
+        }).pipe(
+          Effect.provideService(HostProcess.Environment, {}),
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.map((session) => ({
+            readOnly: session?.readOnly,
+            browser: session?.browserToolsAvailable,
+            capabilities: [...(session?.capabilities ?? [])].sort(),
+            servers: session?.tools?.servers.map((server) => server.name),
+          })),
+        );
+
+      assert.deepEqual(yield* sessionOf("read-only"), {
+        readOnly: true,
+        browser: false,
+        capabilities: ["issues", "orchestration", "pull-requests", "worktree"],
+        servers: [],
+      });
+      assert.deepEqual(yield* sessionOf(), {
+        readOnly: undefined,
+        browser: true,
+        capabilities: ["device", "issues", "orchestration", "preview", "pull-requests", "worktree"],
+        servers: ["linear"],
+      });
     }),
 );
 

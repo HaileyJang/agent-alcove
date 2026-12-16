@@ -139,7 +139,7 @@ function formatCompactPreview(raw: string | null | undefined): string | null {
   return subagentCardDetail(cleaned.length > 0 ? cleaned : raw);
 }
 
-function focusOpenedPanelThread(parentRef: ScopedThreadRef, childThreadId: ThreadId) {
+export function focusOpenedPanelThread(parentRef: ScopedThreadRef, childThreadId: ThreadId) {
   const kind = sideThreadKindOf(
     readThreadShell(scopeThreadRef(parentRef.environmentId, childThreadId))?.source ?? null,
   );

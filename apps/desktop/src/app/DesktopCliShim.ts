@@ -1,3 +1,5 @@
+import { FORK_HOME_ENVIRONMENT_VARIABLE } from "@t3tools/shared/forkHome";
+import { FORK_APP_NAME, FORK_CLI_COMMAND_NAME } from "@t3tools/shared/forkIdentity";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -10,7 +12,7 @@ import { makeComponentLogger } from "./DesktopObservability.ts";
 // AppImage mounts change each run; the launcher must mount the image itself.
 const { logInfo, logWarning } = makeComponentLogger("desktop-cli-shim");
 
-export const MARKER = "Written by T3 Code: runs the desktop app's bundled t3 CLI.";
+export const MARKER = `Written by ${FORK_APP_NAME}: runs the desktop app's bundled CLI.`;
 
 const SERVER_ENTRY = "apps/server/dist/bin.mjs";
 
@@ -51,7 +53,9 @@ export const renderCliShim = (input: {
           ]
         : []),
       `set "T3CODE_CLI_PATH=${cmdText(input.shimPath)}"`,
-      `if not defined T3CODE_HOME set "T3CODE_HOME=${cmdText(input.t3Home)}"`,
+      // An inherited T3CODE_HOME names T3 Code's data, so only Agent Alcove's own variable wins.
+      `set "T3CODE_HOME=${cmdText(input.t3Home)}"`,
+      `if defined ${FORK_HOME_ENVIRONMENT_VARIABLE} set "T3CODE_HOME=%${FORK_HOME_ENVIRONMENT_VARIABLE}%"`,
       'set "ELECTRON_RUN_AS_NODE=1"',
       // Electron's Windows executable starts without stdin; this tells the CLI to reopen the console.
       'set "T3CODE_DESKTOP_CLI_LAUNCHER=1"',
@@ -73,7 +77,8 @@ export const renderCliShim = (input: {
     `# ${MARKER}`,
     `export T3CODE_CLI_PATH=${shellWord(input.shimPath)}`,
     `home=${shellWord(input.t3Home)}`,
-    'export T3CODE_HOME="${T3CODE_HOME:-$home}"',
+    // An inherited T3CODE_HOME names T3 Code's data, so only Agent Alcove's own variable wins.
+    `export T3CODE_HOME="\${${FORK_HOME_ENVIRONMENT_VARIABLE}:-$home}"`,
     "export ELECTRON_RUN_AS_NODE=1",
     `app=${shellWord(target.kind === "appimage" ? target.appImage : target.executable)}`,
     'if [ ! -x "$app" ]; then',
@@ -164,7 +169,7 @@ export const launcherPath = (environment: DesktopEnvironment.DesktopEnvironment[
   environment.path.join(
     environment.baseDir,
     "bin",
-    environment.platform === "win32" ? "t3.cmd" : "t3",
+    environment.platform === "win32" ? `${FORK_CLI_COMMAND_NAME}.cmd` : FORK_CLI_COMMAND_NAME,
   );
 
 export const install = Effect.gen(function* () {

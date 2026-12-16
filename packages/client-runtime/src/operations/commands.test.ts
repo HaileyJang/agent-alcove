@@ -271,6 +271,7 @@ describe("V2 environment commands", () => {
         runtimeMode: "full-access",
         interactionMode: "default",
         titleSeed: "Continue here",
+        collaboration: true,
         bootstrap: {
           createThread: {
             projectId: ProjectId.make("project-1"),
@@ -290,6 +291,7 @@ describe("V2 environment commands", () => {
         threadId: v2ThreadId,
         title: "Continue here",
         generateTitle: true,
+        initialMessage: { text: "Continue here", collaboration: true },
         // A group draft's thread starts in its group.
         group: { id: "group-1", name: "Launch" },
         workspaceStrategy: {
@@ -327,6 +329,8 @@ describe("V2 environment commands", () => {
           interactionMode: "default",
           titleSeed: mode,
           dispatchMode: mode,
+          // The server decides whether a Collaboration message steers, so every mode carries it.
+          collaboration: mode !== "auto",
         }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
 
         expect(commands.at(-1)).toMatchObject({
@@ -335,6 +339,7 @@ describe("V2 environment commands", () => {
           dispatchMode: { type: expectedType },
           ...(mode === "queue" || mode === "start" ? {} : { deliveryIntent: mode }),
         });
+        expect("collaboration" in commands.at(-1)!).toBe(mode !== "auto");
       }
       expect(projectionRequests).toEqual([]);
     }).pipe(Effect.provide(layerTestRandom)),

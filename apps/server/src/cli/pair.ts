@@ -284,7 +284,8 @@ const discoverPairTarget = Effect.fn("pair.discoverPairTarget")(function* (
     // install with unreleased schema.
     const worktreeHome = yield* resolveWorktreeT3Home(yield* HostProcess.WorkingDirectory);
     if (worktreeHome !== undefined) {
-      bases.push(worktreeHome);
+      // Through the same check as every other home: a worktree's `.t3` can be T3 Code's.
+      bases.push(yield* resolveBaseDir(worktreeHome));
       inLinkedWorktree = true;
     } else {
       const envHome = yield* Config.String("T3CODE_HOME").pipe(Config.option);

@@ -148,7 +148,9 @@ describe("renderCliShim", () => {
       entry: "/bin.mjs",
     });
     expect(run(shim, []).stdout).toContain(`home=${root}/home`);
-    expect(run(shim, [], { T3CODE_HOME: "/elsewhere" }).stdout).toContain("home=/elsewhere");
+    expect(run(shim, [], { AGENT_ALCOVE_HOME: "/elsewhere" }).stdout).toContain("home=/elsewhere");
+    // An inherited T3CODE_HOME names T3 Code's data, so it must not redirect this install.
+    expect(run(shim, [], { T3CODE_HOME: "/upstream" }).stdout).toContain(`home=${root}/home`);
     const relative = NodeChildProcess.spawnSync("./bin/t3", [], { cwd: root, encoding: "utf8" });
     expect(relative.stdout).toContain(`cli=${shim}`);
   });

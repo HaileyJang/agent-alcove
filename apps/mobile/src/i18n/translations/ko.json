@@ -13239,6 +13239,15 @@
     "% 사용"
   ],
   "7a101aceb8045610": [
-    ["count", "plural", { "one": [["count"], "개 실행 중"], "other": [["count"], "개 실행 중"] }]
-  ]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], "개 실행 중"],
+        "other": [["count"], "개 실행 중"]
+      }
+    ]
+  ],
+  "7a8fb5777985aae5": "My work",
+  "443d6f56b907db76": "Catch up"
 }

@@ -6,6 +6,11 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@t3tools/shared/Net";
 import { resolveGitWorktreePath, resolveWorktreeT3Home } from "@t3tools/shared/devHome";
+import {
+  checkForkHome,
+  FORK_HOME_DIRECTORY_NAME,
+  FORK_HOME_ENVIRONMENT_VARIABLE,
+} from "@t3tools/shared/forkHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Config from "effect/Config";
@@ -75,7 +80,7 @@ function backendLoopbackHost(host: string | undefined): string {
 }
 
 export const DEFAULT_T3_HOME = Effect.map(Effect.service(Path.Path), (path) =>
-  path.join(NodeOS.homedir(), ".t3"),
+  path.join(NodeOS.homedir(), FORK_HOME_DIRECTORY_NAME),
 );
 
 const MODE_ARGS = {
@@ -281,18 +286,18 @@ const resolveBaseDir = Effect.fn("dev-runner.resolveBaseDir")(function* (
 ): Effect.fn.Return<string, never, Path.Path> {
   const path = yield* Path.Path;
   const configured = baseDir?.trim();
-
-  if (configured === "~") {
-    return yield* HostProcess.HomeDirectory;
-  }
-  if (configured?.startsWith("~/") || configured?.startsWith("~\\")) {
-    return path.join(yield* HostProcess.HomeDirectory, configured.slice(2));
-  }
-  if (configured) {
-    return path.resolve(configured);
-  }
-
-  return yield* DEFAULT_T3_HOME;
+  const homeDirectory = yield* HostProcess.HomeDirectory;
+  const resolved = yield* Effect.gen(function* () {
+    if (configured === "~") return homeDirectory;
+    if (configured?.startsWith("~/") || configured?.startsWith("~\\")) {
+      return path.join(homeDirectory, configured.slice(2));
+    }
+    if (configured) return path.resolve(configured);
+    return yield* DEFAULT_T3_HOME;
+  });
+  // Checked here, before the runner's lock or the seed can write anything under it.
+  yield* Effect.sync(() => checkForkHome({ homeDirectory, baseDir: resolved }));
+  return resolved;
 });
 
 interface CreateDevRunnerEnvInput {
@@ -338,13 +343,17 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   };
 
   const path = yield* Path.Path;
-  // The server stores an explicit home's state in userdata, which for ~/.t3 is the live
-  // install. Left implicit, dev state goes to ~/.t3/dev.
-  const isLiveHome = resolvedBaseDir === path.join(yield* HostProcess.HomeDirectory, ".t3");
+  // The server stores an explicit home's state in userdata, which for the default home is the
+  // live install. Left implicit, dev state goes to its dev directory.
+  const isLiveHome =
+    resolvedBaseDir === path.join(yield* HostProcess.HomeDirectory, FORK_HOME_DIRECTORY_NAME);
   if (configuredBaseDir !== undefined && !isLiveHome) {
     output.T3CODE_HOME = resolvedBaseDir;
+    // The desktop app reads its own variable; an inherited T3CODE_HOME names T3 Code's data.
+    output[FORK_HOME_ENVIRONMENT_VARIABLE] = resolvedBaseDir;
   } else {
     delete output.T3CODE_HOME;
+    delete output[FORK_HOME_ENVIRONMENT_VARIABLE];
   }
 
   // Managed T3 service shells leak launcher variables that make dev servers fail version checks.
@@ -674,7 +683,13 @@ const prepareFirstStart = Effect.fn("dev-runner.prepareFirstStart")(function* (i
         );
       }
     }
-    const source = path.join(yield* HostProcess.HomeDirectory, ".t3", "userdata", "statev2.sqlite");
+    // Agent Alcove's own live database. T3 Code's is never read.
+    const source = path.join(
+      yield* HostProcess.HomeDirectory,
+      FORK_HOME_DIRECTORY_NAME,
+      "userdata",
+      "statev2.sqlite",
+    );
     // A V1 state.sqlite counts as data too: the server imports it only while
     // statev2.sqlite is missing, so seeding would hide it.
     if (
@@ -815,7 +830,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
   const resolvedT3Home =
     (input.t3Home?.trim() || undefined) ??
     worktreeHome ??
-    (hostEnvironment.T3CODE_HOME?.trim() || undefined);
+    (hostEnvironment[FORK_HOME_ENVIRONMENT_VARIABLE]?.trim() || undefined);
   const env = yield* createDevRunnerEnv({
     mode: input.mode,
     baseEnv: hostEnvironment,
@@ -1066,7 +1081,7 @@ const devRunnerCli = Command.make("dev-runner", {
   ),
   seed: Flag.Boolean("seed").pipe(
     Flag.withDescription(
-      "Seed an empty worktree database from ~/.t3 on first start (read-only, via migrate-dev-db) if the source is at most 500 MiB. On by default; --no-seed or T3CODE_DEV_SEED=0 skips it.",
+      "Seed an empty worktree database from ~/.agent-alcove on first start (read-only, via migrate-dev-db) if the source is at most 500 MiB. On by default; --no-seed or T3CODE_DEV_SEED=0 skips it.",
     ),
     Flag.withFallbackConfig(optionalBooleanConfig("T3CODE_DEV_SEED")),
   ),

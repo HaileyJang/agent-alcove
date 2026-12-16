@@ -12,6 +12,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Version output must flush before Electron exits, without acquiring the runtime.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - The data-folder check runs before the runtime, with the same paths it will use.
+import * as NodePath from "node:path";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -22,6 +24,10 @@ import * as Electron from "electron";
 import * as NetService from "@t3tools/shared/Net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import { msg } from "gt-i18n";
+
+import { resolveEarlyHomeRefusal } from "./app/DesktopEarlyElectronStartup.ts";
+import { m } from "./i18n/messages.ts";
 import * as DesktopIpc from "./ipc/DesktopIpc.ts";
 import * as ElectronApp from "./electron/ElectronApp.ts";
 import * as ElectronDialog from "./electron/ElectronDialog.ts";
@@ -90,6 +96,20 @@ if (process.argv.includes("--version")) {
     if (!(error instanceof Error) || !("code" in error) || error.code !== "EPIPE") throw error;
   }
   Electron.app.exit(0);
+}
+
+// Agent Alcove never opens T3 Code's data: refuse before the app reads or writes anything.
+const homeRefusal = resolveEarlyHomeRefusal({
+  env: process.env,
+  homeDirectory: NodeOS.homedir(),
+  joinPath: NodePath.join,
+});
+if (homeRefusal !== null) {
+  Electron.dialog.showErrorBox(
+    m(msg("Agent Alcove cannot use this data folder")),
+    homeRefusal.message,
+  );
+  Electron.app.exit(1);
 }
 
 const layerDesktopEnvironment = Layer.unwrap(
@@ -258,4 +278,6 @@ const layerDesktopRuntime = layerDesktopClerk.pipe(
   Layer.provideMerge(DesktopPreReadyPlatform.layer),
 );
 
-DesktopApp.program.pipe(Effect.provide(layerDesktopRuntime), NodeRuntime.runMain);
+if (homeRefusal === null) {
+  DesktopApp.program.pipe(Effect.provide(layerDesktopRuntime), NodeRuntime.runMain);
+}

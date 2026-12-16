@@ -1,3 +1,4 @@
+import { CatchUpSettings, CatchUpSettingsPatch } from "./catchUp.ts";
 import { ReadAloudPreference, ReadAloudSettings } from "./readAloud.ts";
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
 import {
@@ -39,6 +40,9 @@ import {
 import { KeybindingShortcut } from "./keybindings.ts";
 import {
   CustomModelSetting,
+  DEFAULT_COLLABORATION_CLAUDE_MODEL,
+  DEFAULT_COLLABORATION_CODEX_MODEL,
+  DEFAULT_COLLABORATION_CODEX_REASONING_EFFORT,
   DEFAULT_TEXT_GENERATION_MODEL,
   DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
   ProviderOptionSelections,
@@ -1582,6 +1586,15 @@ export const ServerSettings = Schema.Struct({
    * groups and refuses agent edits; threads keep their group.
    */
   threadGroupsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  // Shows the host account's assigned Jira work and review requests to everyone who can view
+  // this environment, so the host owner turns it on.
+  myWorkEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  myWorkPullRequestExcludes: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  // What "while I was away" reads. Its result is shown to everyone who can view this
+  // environment, so the host owner turns it on.
+  catchUp: CatchUpSettings,
   /** Beta: durable workflows from the workflows folder of the T3 home. Off runs none of them. */
   workflowsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Skipped top-level runs kept per workflow; older ones are deleted. */
@@ -1654,6 +1667,25 @@ export const ServerSettings = Schema.Struct({
             value: DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
           },
         ],
+      }),
+    ),
+  ),
+  /** The Codex session a Claude lead works with in a Collaboration turn. */
+  collaborationCodexModelSelection: ModelSelection.pipe(
+    Schema.withDecodingDefault(
+      Effect.succeed({
+        instanceId: ProviderInstanceId.make("codex"),
+        model: DEFAULT_COLLABORATION_CODEX_MODEL,
+        options: [{ id: "reasoningEffort", value: DEFAULT_COLLABORATION_CODEX_REASONING_EFFORT }],
+      }),
+    ),
+  ),
+  /** The Claude session a Codex lead works with in a Collaboration turn. */
+  collaborationClaudeModelSelection: ModelSelection.pipe(
+    Schema.withDecodingDefault(
+      Effect.succeed({
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: DEFAULT_COLLABORATION_CLAUDE_MODEL,
       }),
     ),
   ),
@@ -2279,6 +2311,9 @@ export const ServerSettingsPatch = Schema.Struct({
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
   threadGroupsEnabled: Schema.optionalKey(Schema.Boolean),
+  myWorkEnabled: Schema.optionalKey(Schema.Boolean),
+  myWorkPullRequestExcludes: Schema.optionalKey(Schema.Array(Schema.String)),
+  catchUp: Schema.optionalKey(CatchUpSettingsPatch),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
@@ -2322,6 +2357,8 @@ export const ServerSettingsPatch = Schema.Struct({
   sourceControlWriterModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   reviewGuidesEnabled: Schema.optionalKey(Schema.Boolean),
   reviewGuideModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  collaborationCodexModelSelection: Schema.optionalKey(ModelSelection),
+  collaborationClaudeModelSelection: Schema.optionalKey(ModelSelection),
   reviewGuideInstructions: Schema.optionalKey(TrimmedString),
   pullRequestMergeMethod: Schema.optionalKey(Schema.NullOr(PullRequestMergeMethod)),
   observability: Schema.optionalKey(

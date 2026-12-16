@@ -4,6 +4,7 @@ import { assert, describe, it } from "@effect/vitest";
 
 import {
   restoreEarlyLinuxDeviceScaleFactor,
+  resolveEarlyHomeRefusal,
   resolveEarlyLinuxPasswordStorePreference,
   resolveLinuxDisableFeaturesSwitch,
 } from "./DesktopEarlyElectronStartup.ts";
@@ -13,7 +14,7 @@ describe("DesktopEarlyElectronStartup", () => {
 
   it("reads the persisted linux password-store preference before Electron is ready", () => {
     const preference = resolveEarlyLinuxPasswordStorePreference({
-      env: { T3CODE_HOME: "/home/user/.t3-test" },
+      env: { AGENT_ALCOVE_HOME: "/home/user/.t3-test" },
       homeDirectory: "/home/user",
       joinPath,
       readFileString: (path) => {
@@ -23,6 +24,42 @@ describe("DesktopEarlyElectronStartup", () => {
     });
 
     assert.equal(preference, "kwallet6");
+  });
+
+  it("ignores an inherited T3CODE_HOME and refuses T3 Code's home when it is chosen by name", () => {
+    const homeDirectory = "/nonexistent/alice";
+    const settingsPath = (env: NodeJS.ProcessEnv) => {
+      let read = "";
+      resolveEarlyLinuxPasswordStorePreference({
+        env,
+        homeDirectory,
+        joinPath,
+        readFileString: (path) => {
+          read = path;
+          return "{}";
+        },
+      });
+      return read;
+    };
+    const inherited = { T3CODE_HOME: "/nonexistent/alice/.t3" };
+
+    assert.equal(
+      settingsPath(inherited),
+      "/nonexistent/alice/.agent-alcove/userdata/desktop-settings.json",
+    );
+    assert.equal(resolveEarlyHomeRefusal({ env: inherited, homeDirectory, joinPath }), null);
+    assert.equal(
+      settingsPath({ ...inherited, AGENT_ALCOVE_HOME: "/nonexistent/chosen" }),
+      "/nonexistent/chosen/userdata/desktop-settings.json",
+    );
+    assert.equal(
+      resolveEarlyHomeRefusal({
+        env: { AGENT_ALCOVE_HOME: "/nonexistent/alice/.t3" },
+        homeDirectory,
+        joinPath,
+      })?.reason,
+      "upstream-home",
+    );
   });
 
   it("falls back to auto when the early settings document is missing or invalid", () => {
@@ -91,7 +128,7 @@ describe("DesktopEarlyElectronStartup", () => {
 
 describe("Linux device scale persistence failures", () => {
   const input = {
-    env: { T3CODE_HOME: "/isolated" },
+    env: { AGENT_ALCOVE_HOME: "/isolated" },
     homeDirectory: "/home/user",
     joinPath: NodePath.posix.join,
   };
