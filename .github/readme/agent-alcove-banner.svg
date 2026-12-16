@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 380" width="1280" height="380" role="img" aria-labelledby="banner-title banner-desc">
+  <title id="banner-title">Agent Alcove</title>
+  <desc id="banner-desc">Every agent gets a nook. An unofficial fork of T3 Code.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1f3d55"/>
+      <stop offset="1" stop-color="#0a1721"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="188" cy="196" r="250" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8fd0ff" stop-opacity=".2"/>
+      <stop offset="1" stop-color="#8fd0ff" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.1" fill="#f3efe6" fill-opacity=".08"/>
+    </pattern>
+    <clipPath id="card">
+      <rect width="1280" height="380" rx="28"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#card)">
+    <rect width="1280" height="380" fill="url(#bg)"/>
+    <rect width="1280" height="380" fill="url(#grid)"/>
+    <rect width="1280" height="380" fill="url(#glow)"/>
+
+    <!-- Depth: two faint arches behind the row of nooks. -->
+    <g fill="none" stroke="#f3efe6" stroke-width="2">
+      <path d="M866 380V214a194 194 0 0 1 388 0v166" stroke-opacity=".06"/>
+      <path d="M912 380V214a148 148 0 0 1 296 0v166" stroke-opacity=".09"/>
+    </g>
+
+    <!-- The mark: the arch, its floor and the agent inside. -->
+    <g transform="translate(80 78) scale(9)" fill="none" stroke="#f3efe6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M6 20V11.5a6 6 0 0 1 12 0V20"/>
+      <path d="M3.5 20h17"/>
+      <circle cx="12" cy="14.6" r="2" fill="#f3efe6" stroke="none"/>
+    </g>
+
+    <text x="318" y="194" fill="#f3efe6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="76" font-weight="700" letter-spacing="-1.5" textLength="468" lengthAdjust="spacingAndGlyphs">Agent Alcove</text>
+    <text x="320" y="244" fill="#f3efe6" fill-opacity=".8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="27" textLength="318" lengthAdjust="spacingAndGlyphs">Every agent gets a nook.</text>
+    <text x="321" y="292" fill="#8fb8d4" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" letter-spacing="3" textLength="298" lengthAdjust="spacingAndGlyphs">UNOFFICIAL FORK OF T3 CODE</text>
+
+    <!-- The dock: three agents at rest and one free nook. -->
+    <g fill="none" stroke="#f3efe6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M892 258h336" stroke-width="6"/>
+      <g stroke-width="1.5">
+        <path transform="translate(880 178) scale(4)" d="M6 20V11.5a6 6 0 0 1 12 0V20"/>
+        <path transform="translate(968 178) scale(4)" d="M6 20V11.5a6 6 0 0 1 12 0V20"/>
+        <path transform="translate(1056 178) scale(4)" d="M6 20V11.5a6 6 0 0 1 12 0V20"/>
+        <path transform="translate(1144 178) scale(4)" d="M6 20V11.5a6 6 0 0 1 12 0V20" stroke-opacity=".4" stroke-dasharray="1.6 2.2"/>
+      </g>
+    </g>
+    <g>
+      <circle cx="928" cy="236" r="17" fill="#f5b971" fill-opacity=".2"/>
+      <circle cx="928" cy="236" r="8" fill="#f5b971"/>
+      <circle cx="1016" cy="236" r="17" fill="#6fd3c0" fill-opacity=".2"/>
+      <circle cx="1016" cy="236" r="8" fill="#6fd3c0"/>
+      <circle cx="1104" cy="236" r="17" fill="#b9a2f5" fill-opacity=".2"/>
+      <circle cx="1104" cy="236" r="8" fill="#b9a2f5"/>
+    </g>
+  </g>
+</svg>

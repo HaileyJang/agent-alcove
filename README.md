@@ -1,27 +1,24 @@
 <p align="center">
-  <a href="https://t3.codes">
-    <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
-  </a>
+  <img src="./.github/readme/agent-alcove-banner.svg" width="100%" alt="Agent Alcove. Every agent gets a nook. An unofficial fork of T3 Code." />
 </p>
 
-<h1 align="center">T3 Code</h1>
-
-<p align="center">The open-source control plane for coding agents.</p>
+<h1 align="center">Agent Alcove</h1>
 
 <p align="center">
-  <a href="https://t3.codes/download"><strong>Download</strong></a> ·
-  <a href="https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824">iOS</a> ·
-  <a href="https://play.google.com/store/apps/details?id=com.t3tools.t3code">Android</a> ·
-  <a href="https://app.t3.codes">Web</a> ·
+  A dock for the agents you spawn, Claude and Codex working a problem out together,<br />
+  and pages for your review queue and what you missed. Built on T3 Code.
+</p>
+
+<p align="center">
+  <a href="./docs/user/collaboration.md"><strong>Collaboration</strong></a> ·
+  <a href="./docs/user/my-work.md">My work</a> ·
+  <a href="./docs/user/catch-up.md">Catch-up</a> ·
   <a href="./docs/README.md">Docs</a> ·
-  <a href="https://discord.gg/jn4EGJjrvv">Discord</a>
+  <a href="https://github.com/pingdotgg/t3code">Upstream</a>
 </p>
 
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./.github/readme/hero.webp" width="100%" alt="T3 Code on desktop with a finished Claude thread, next to the phone app asking to approve a command from Codex" />
-  </a>
-</p>
+> [!NOTE]
+> Agent Alcove is an unofficial fork of [T3 Code](https://github.com/pingdotgg/t3code). It is not affiliated with or endorsed by T3 Tools, Inc. The rest of this page is upstream's description of T3 Code, which Agent Alcove is built on.
 
 T3 Code runs the coding agents on your machine and gives them one fast interface. Start a thread at your desk, then approve the next step from your phone.
 
