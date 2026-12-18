@@ -13,8 +13,8 @@ T3 Code supports running parallel agents—either spawned natively by a provider
 
 ## Follow and manage subagents
 
-- **Agent dock** (web/desktop): A spawned agent starts minimized. Each one shows as a chip above the parent thread's composer with its name and status, and a chip that needs your approval or answer comes first. Click a chip to open that agent. With more than three agents, **All agents** opens the full list. Agents with no thread of their own, workflow runs, and agents on linked machines are in that list.
-- **Minimize** (web/desktop): An open agent has a **Minimize** button in place of Close. It puts the agent back in the dock and returns you to the parent thread. The agent keeps its state: minimizing never stops or settles it.
+- **Agent dock** (web/desktop): A spawned agent starts minimized, as a chip above the parent thread's composer with its name and status. A chip that needs your approval or answer comes first. Click a chip to open the agent. With more than three agents, **All agents** opens the full list, which also has agents with no thread of their own, workflow runs, and agents on linked machines.
+- **Minimize** (web/desktop): An open agent has **Minimize** in place of Close. It returns the agent to the dock and you to the parent thread, and it never stops or settles the agent.
 - **Inspect**: Click a subagent card in the conversation or open **Agents** in the thread to view its timeline.
 - **Side panel vs. main view**: On web and desktop, subagents open as a tab in the right panel by default (`Cmd`/`Ctrl`-click or middle-click opens in the main view). Change the default in **Settings → Chat → Open subagents and side chats in**.
 - **Stopping & archiving**: Pressing **Stop** on a parent thread also stops its delegated subagents. Wait for or cancel active delegated tasks before archiving the parent thread.
