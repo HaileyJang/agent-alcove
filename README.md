@@ -101,10 +101,6 @@ The [Review factory guide](./review-factory/README.md#add-review-guidance-for-yo
 - Some screens and most [guides](./docs/README.md) still say "T3 Code" and `t3`. Where a guide tells you to install T3 Code, follow [Install](#install) instead.
 - My work and Catch-up are English only and missing from the mobile clients.
 
-## Contributing
-
-This is a personal fork. Changes to T3 Code belong [upstream](https://github.com/pingdotgg/t3code). To build on Agent Alcove, fork it under your own name and start with the [development runbook](./docs/operations/00_development.md) and the [architecture overview](./docs/internals/01_architecture.md).
-
 ## License and trademarks
 
 The source code is under the [MIT License](./LICENSE). The license does not cover the **T3 Code** name, wordmark, logos and icons, which are trademarks of T3 Tools, Inc.
