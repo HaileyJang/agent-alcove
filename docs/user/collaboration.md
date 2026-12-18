@@ -4,20 +4,20 @@ Collaboration has Claude and Codex work out one answer together. The agent you a
 
 ## Turn it on
 
-Click **Collaboration** in the composer, next to the model picker, and send your message. On a narrow composer it is in the **⋯** menu.
+Click **Collaboration** in the composer, next to the model picker, then send your message. On a narrow composer it is in the **⋯** menu.
 
 - It stays on for that thread until you turn it off.
 - It needs a Claude or Codex model on the thread and the other provider enabled for the project. Otherwise the control says why.
-- Slash commands such as `/compact` run as usual and start no partner. That goes for any message whose first word starts with a slash, so write "The /tmp folder is full", not "/tmp is full".
+- Slash commands such as `/compact` run as usual and start no partner. This applies to any message whose first word starts with a slash, so write "The /tmp folder is full", not "/tmp is full".
 
 ## What happens in a turn
 
 1. The lead starts one partner. It appears in the [agent dock](./subagents.md#follow-and-manage-subagents), where you can open it and read the discussion.
 2. The partner reads files and runs tests. Only the lead edits. Each partner reply ends with `VERDICT: APPROVED` or `VERDICT: CHANGES NEEDED`.
-3. The lead answers the partner's points and goes back to the same partner, for up to four more rounds. If a round takes long, the lead's turn ends while it waits, and the partner's reply starts the next turn.
+3. The lead answers the partner's points and goes back to the same partner, up to four more rounds. If a round takes long, the lead's turn ends while it waits, and the partner's reply starts the next turn.
 4. The lead's reply gives the result, the partner's final verdict with a link to the partner thread, what the partner changed, and how any disagreement was settled.
 
-A message you send during a Collaboration turn steers that turn and starts no second partner. A Collaboration message sent during an ordinary turn waits in the queue for its own turn.
+A message sent during a Collaboration turn steers that turn and starts no second partner. A Collaboration message sent during an ordinary turn waits in the queue for its own turn.
 
 ## Choose the partner models
 

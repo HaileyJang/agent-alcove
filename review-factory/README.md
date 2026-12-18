@@ -28,7 +28,7 @@ A joint review takes six CLI calls, or up to twelve when the reviewers discuss o
 
 ### Who can use it
 
-The desktop app on the host always can. A web or remote session needs its Alcove session ID in `OWNER_SESSIONS`, a JSON array in `service.env`, and then a service restart. Enter session IDs, never session tokens, and only for devices you control.
+The desktop app on the host always can. A web or remote session needs its Alcove session ID in `OWNER_SESSIONS`, a JSON array in `service.env`, then a service restart. Enter session IDs, never session tokens, and only for devices you control.
 
 Agents, shared threads and guests get no factory tools. Anyone with shell access as the host account is trusted.
 
@@ -44,7 +44,7 @@ Every review gets the seven general questions in [SENIOR_REVIEW.md](./SENIOR_REV
 
 ### 1. Write a checklist
 
-Create a Markdown file in `~/.local/state/alcove-review-factory/checklists/`, for example `billing.md`. Start it with a header that says which pull requests it covers:
+Create a Markdown file in `~/.local/state/alcove-review-factory/checklists/`, for example `billing.md`. Start it with a header saying which pull requests it covers:
 
 ```md
 ---
@@ -91,19 +91,19 @@ A file that cannot be used stops the command with the reason, such as `Checklist
 
 ### 3. Load it
 
-The factory reads the folder when it is enabled. Select **Disable** and then **Enable**, or restart the service. **Disable** cancels the running reviews.
+The factory reads the folder when enabled. Select **Disable** then **Enable**, or restart the service. **Disable** cancels the running reviews.
 
 If a file cannot be used, the factory stays off and the panel shows the same reason as the check. Fix the file and enable again.
 
 ### Cost and limits
 
-- Checklists are part of the review rules. When you add, edit or remove one, active lessons are reverted and must pass evaluation again, and queued reviews start again. Make your edits together and load them once.
+- Checklists are part of the review rules. When you add, edit or remove one, active lessons are reverted and must pass evaluation again, and queued reviews start again. Make edits together and load them once.
 - The folder must be private to the host account (mode 700). The installer creates it that way.
 - It holds up to 50 files of up to 16,000 characters each. File names use letters, digits, dots, dashes and underscores and end in `.md`. Other files are ignored.
 
 ### Give reviewers more of a repository to read
 
-A review reads a snapshot: the diff, the file list, and up to eight more files that share 80,000 bytes. To always include files that the diff does not show, such as a caller or a contract, list their exact paths in `CONTEXT_PATHS` in `service.env` and restart the service:
+A review reads a snapshot: the diff, the file list, and up to eight more files sharing 80,000 bytes. To always include files the diff does not show, such as a caller or a contract, list their exact paths in `CONTEXT_PATHS` in `service.env` and restart the service:
 
 ```sh
 CONTEXT_PATHS={"acme/payments":["api/openapi.yaml","services/billing/ledger.go"]}
@@ -113,7 +113,7 @@ These files must fit in full. A review cannot approve when one is missing, when 
 
 ### Change the questions every review gets
 
-The general questions are the seven table rows in [SENIOR_REVIEW.md](./SENIOR_REVIEW.md), one for each category. Edit the question text in the checkout and [upgrade](#pause-stop-and-upgrade). Keep the seven rows in their order, because lessons refer to them by position. This changes the rules too, at the cost described above.
+The general questions are the seven table rows in [SENIOR_REVIEW.md](./SENIOR_REVIEW.md), one per category. Edit the question text in the checkout and [upgrade](#pause-stop-and-upgrade). Keep the seven rows in order, because lessons refer to them by position. This changes the rules too, at the cost described above.
 
 ## Exclude review requests
 
@@ -154,41 +154,41 @@ launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/local.agent-alcov
 
 ## Read the results
 
-Reports stay for 90 days in the host's encrypted store. Open a PR in **My work** to see **Saved review**, or expand a review in **Review factory**. A report stays hidden when the access check for its PR fails. Select **Retry** to check again.
+Reports stay 90 days in the host's encrypted store. Open a PR in **My work** to see **Saved review**, or expand a review in **Review factory**. A report stays hidden when the access check for its PR fails. Select **Retry** to check again.
 
 Reopening an unchanged PR costs no model calls. A new review starts when the source commit, the effective diff or the review context changes (title, description, branch names, context paths), or when you select **Rerun**. Only you submit a review.
 
 ### How a review is made
 
-Both reviewers start from the same snapshot. The general questions and any checklist that covers the PR are advice, and a question alone never blocks a PR.
+Both reviewers start from the same snapshot. The general questions and any checklist covering the PR are advice, and a question alone never blocks a PR.
 
-1. Codex and Claude each review on their own, and every claim is then challenged against the snapshot.
+1. Codex and Claude each review on their own, then every claim is challenged against the snapshot.
 2. If that leaves a coverage gap, a disputed blocker or an undecided reviewer, they discuss those points for up to three rounds. Each must counter the other's newest evidence or concede.
 3. Codex drafts the report and Claude confirms that exact text.
 
-A gap closes only when both reviewers show that it cannot change the decision. Missing evidence keeps a gap open only if the reviewer names the defect it could hide. A blocker stays in the report only when both support it. The report lists each point still open with both final answers and leaves out gaps that both closed.
+A gap closes only when both reviewers show it cannot change the decision. Missing evidence keeps a gap open only if the reviewer names the defect it could hide. A blocker stays in the report only when both support it. The report lists each point still open with both final answers and leaves out gaps both closed.
 
 ### Queue, Inbox and History
 
 - **Queue** lists each PR once, by its newest run that was not cancelled. A finished **Needs human** review leaves it.
-- **Inbox** lists each open PR once, by its newest report. A PR that is merged or declined while **Inbox** is open stays until you select **Refresh**.
+- **Inbox** lists each open PR once, by its newest report. A PR merged or declined while **Inbox** is open stays until you select **Refresh**.
 - **History** keeps the reports of closed PRs and earlier revisions. A later revision marks older reports stale. A notification opens its report here.
 
 ### When a review needs a human
 
 A review ends as **Needs human** when the reviewers still differ after the third round: one keeps a gap open, only one supports a blocker, or their decisions differ. Invalid evidence and failed model replies end the same way. The report keeps the valid votes and explains the failure.
 
-Only a CLI timeout is retried automatically. A call may run for six minutes, and a review stops after three attempts or 25 minutes of worker time. Time spent paused does not count.
+Only a CLI timeout is retried automatically. A call may run six minutes, and a review stops after three attempts or 25 minutes of worker time. Time spent paused does not count.
 
 ### Health
 
-**Health** shows the last successful scans, queue delays, usage and coverage. The factory asks `twg` for your review requests and checks each one against Bitbucket Cloud. If a result still looks cut off after it asks for 1,000 results, **Health** shows an error.
+**Health** shows the last successful scans, queue delays, usage and coverage. The factory asks `twg` for your review requests and checks each against Bitbucket Cloud. If a result still looks cut off after it asks for 1,000 results, **Health** shows an error.
 
-A PR missing from a list does not prove that it is closed, because lost provider access hides private rows until access returns.
+A PR missing from a list does not prove it is closed, because lost provider access hides private rows until access returns.
 
 ## Learning and evidence
 
-The factory compares its prediction with each explicit decision by a trusted reviewer on the same revision, until the PR merges. `TRUSTED_REVIEWERS` in `service.env` names them: a JSON object that maps `workspace/repository` to arrays of human account IDs. You are always included. **Learning** in My work shows verified differences, tested instructions and rollback controls.
+The factory compares its prediction with each explicit decision by a trusted reviewer on the same revision, until the PR merges. `TRUSTED_REVIEWERS` in `service.env` names them: a JSON object mapping `workspace/repository` to arrays of human account IDs. You are always included. **Learning** in My work shows verified differences, tested instructions and rollback controls.
 
 A later approval does not erase an earlier objection. Timestamps, a PR's current head, retractions, incomplete votes, bot comments and silent merges are not evidence, so some cases stay unscored for good.
 

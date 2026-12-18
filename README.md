@@ -20,25 +20,25 @@
 </p>
 
 > [!NOTE]
-> Agent Alcove is an unofficial fork of [T3 Code](https://github.com/pingdotgg/t3code). It is not affiliated with or endorsed by T3 Tools, Inc. T3 Code's downloads and phone apps install T3 Code. To get Agent Alcove, [build it from this repository](#install).
+> Agent Alcove is an unofficial fork of [T3 Code](https://github.com/pingdotgg/t3code), not affiliated with or endorsed by T3 Tools, Inc. T3 Code's downloads and phone apps install T3 Code. To get Agent Alcove, [build it from this repository](#install).
 
 ## What the fork adds
 
 - **[Agent dock](./docs/user/subagents.md).** Spawned agents start minimized, as chips above the composer. The one that needs your answer comes first.
-- **[Collaboration](./docs/user/collaboration.md).** Claude and Codex work out one answer together, and you get one reply with the partner's verdict.
-- **[My work](./docs/user/my-work.md).** Your review requests and assigned Jira work on one page.
+- **[Collaboration](./docs/user/collaboration.md).** Claude and Codex work out one answer together. You get one reply with the partner's verdict.
+- **[My work](./docs/user/my-work.md).** Review requests and assigned Jira work on one page.
 - **[Catch-up](./docs/user/catch-up.md).** One report of what happened in Slack and your repositories while you were away.
 - **[Review factory](./review-factory/README.md).** A macOS service that has Codex and Claude review the pull requests you are asked to review, with [checklists that you write for your repositories](#add-review-guidance-for-your-repositories).
 
-Collaboration needs Claude and Codex signed in. My work, Catch-up and the Review factory read Bitbucket Cloud and Jira through the [`twg` CLI](https://developer.atlassian.com/platform/teamwork-graph/twg-cli/getting-started/installation/), and Catch-up reads Slack through a gateway that you name.
+Collaboration needs Claude and Codex signed in. My work, Catch-up and the Review factory read Bitbucket Cloud and Jira through the [`twg` CLI](https://developer.atlassian.com/platform/teamwork-graph/twg-cli/getting-started/installation/). Catch-up reads Slack through a gateway you name.
 
 Everything else is T3 Code: the same agents, git worktrees, diffs and pull requests.
 
 ## Install
 
-There are no downloads. You build Agent Alcove from source. Only the macOS build on Apple silicon has been tried.
+There are no downloads: build Agent Alcove from source. Only the macOS build on Apple silicon has been tried.
 
-1. Install Git and [Vite+](https://viteplus.dev/guide/), which gives you `vp` and the Node version this repository pins.
+1. Install Git and [Vite+](https://viteplus.dev/guide/), which gives `vp` and the Node version this repository pins.
 
    ```sh
    curl -fsSL https://vite.plus | bash
@@ -53,7 +53,7 @@ There are no downloads. You build Agent Alcove from source. Only the macOS build
    vp i
    ```
 
-3. Run it from the checkout and open the pairing URL that it prints.
+3. Run it from the checkout and open the pairing URL it prints.
 
    ```sh
    vp run dev
@@ -69,15 +69,15 @@ There are no downloads. You build Agent Alcove from source. Only the macOS build
 
 ### Build and run notes
 
-- If the build stops at the Apple Speech helper, your Command Line Tools lack the macOS 26 SDK. Put `T3CODE_DESKTOP_SKIP_APPLE_SPEECH=1` before the command.
+- If the build stops at the Apple Speech helper, the Command Line Tools lack the macOS 26 SDK. Put `T3CODE_DESKTOP_SKIP_APPLE_SPEECH=1` before the command.
 - The first time you open each new build, macOS asks for keychain access for "agent-alcove Safe Storage". Choose **Always Allow**. The window stays blank until you answer.
 - Settings in the desktop app can install the `alcove` command, which works like T3 Code's `t3` ([CLI guide](./docs/user/cli.md)).
-- Your data is in `~/.agent-alcove`, apart from T3 Code's. Set `AGENT_ALCOVE_HOME` to use another folder.
+- Data is in `~/.agent-alcove`, apart from T3 Code's. Set `AGENT_ALCOVE_HOME` to use another folder.
 - Nothing updates by itself, because T3 Code's update feed would install T3 Code. Pull and build again.
 
 ## Add review guidance for your repositories
 
-The Review factory asks seven general questions about every pull request. To add what you know about a repository, write a checklist: a Markdown file in `~/.local/state/alcove-review-factory/checklists/` with a header that says which pull requests it covers.
+The Review factory asks seven general questions about every pull request. To add what you know about a repository, write a checklist: a Markdown file in `~/.local/state/alcove-review-factory/checklists/` with a header saying which pull requests it covers.
 
 ```md
 ---
@@ -96,10 +96,10 @@ The [Review factory guide](./review-factory/README.md#add-review-guidance-for-yo
 
 ## Known limits
 
-- Linux and Windows builds are untested and still use some of T3 Code's package names. The [development runbook](./docs/operations/00_development.md) lists what they need.
+- Linux and Windows builds are untested and still use some T3 Code package names. The [development runbook](./docs/operations/00_development.md) lists what they need.
 - The fork has no phone app and no hosted web app. T3 Code's have not been tested with it.
 - Some screens and most [guides](./docs/README.md) still say "T3 Code" and `t3`. Where a guide tells you to install T3 Code, follow [Install](#install) instead.
-- My work and Catch-up are in English only and are missing from the mobile clients.
+- My work and Catch-up are English only and missing from the mobile clients.
 
 ## Contributing
 
